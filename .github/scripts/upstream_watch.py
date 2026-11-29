@@ -13,8 +13,9 @@
                                      移植は人（プラグイン全数・PHP・phpredis）。手順を Issue に並べる。
   5. 系列が許す PHP が変わった    … 上流の各系列のブランチの composer.json の require.php。
   6. 新しい PHP（8.6）            … endoflife.date に、キットのどの系列も配っていない新しい PHP が出た。
-  7. 上流が対応する PHP           … 上流の各系列の README の対応一覧か CI（unit-test.yml の matrix）に、キットがその系列で
-                                     配っているいちばん新しい PHP より新しい版が載った。composer.json の制約（5）は
+  7. 上流が対応する PHP           … 上流の各系列の README の対応一覧か CI（unit-test.yml の matrix）の**どちらか**に、
+                                     キットがその系列で配っているいちばん新しい PHP より新しい版が載った（どちらに載ったかも
+                                     書く。上流は CI に先に足すことがあり、早く知るほうがよい。もう片方に後から載っても二度は言わない）。composer.json の制約（5）は
                                      広い（4.4 は `^8.2`）ので、上流が実際に足した日はここでしか分からない。
   8. phpredis の正式版            … PECL に、キットが使っているより新しい phpredis の正式版（stable）が出た。
                                      新しい PHP は phpredis が組めないと焼けない（6.3.0 は PHP 8.6 で組めない）。

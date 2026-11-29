@@ -157,7 +157,7 @@ PECL の phpredis）を比べる。
 | プレリリース（4.4.0-RC1） | 知らせるだけ | なし |
 | 新しい系列（4.5） | Issue に手順を並べる | 移植（PHP・phpredis・一覧・`image.sh`・プラグイン全数・文書） |
 | 系列が許す PHP の変化・新しい PHP（8.6） | Issue で知らせる | 配るかを決める。**既定の PHP は動かさない**（短いタグの店の PHP が変わる） |
-| 上流が README・CI に載せた PHP（キットがその系列で配る最新より新しいもの） | Issue で知らせる | 同上。phpredis が組めるかと、公式の `php:<版>-fpm-bookworm` で Dockerfile が通るかを手元で焼いて確かめる |
+| 上流が README か CI のどちらかに載せた PHP（キットがその系列で配る最新より新しいもの） | Issue で知らせる（どちらに載ったかも書く。もう片方に後から載っても、二度は言わない） | 同上。phpredis が組めるかと、公式の `php:<版>-fpm-bookworm` で Dockerfile が通るかを手元で焼いて確かめる |
 | phpredis の正式版（キットが使っているより新しいもの） | Issue で知らせる | 配っている PHP の全部で組めるかを確かめ、上げるなら一覧と `image_phpredis_for_series` を揃える |
 
 **店の EC-CUBE と PHP は勝手に上がらない。** 焼き直したイメージに新しいパッチが入っても、店の本体（`eccube_app`
