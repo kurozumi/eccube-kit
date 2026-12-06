@@ -50,6 +50,9 @@
 #   単一の「最新」は存在しない。作ると、利用者は自分がどの系列を引くのか
 #   指定できないまま、マイナーをまたぐ更新を引き当てる。
 #
+# **CPU は amd64 と arm64**（build-and-push を CPU ごとに分け、merge が 1 つの名前にまとめる）。
+# どのタグも両方の CPU を含む index で、pull する側は自分の CPU の版を自動で選ぶ。
+#
 # 認証は GITHUB_TOKEN（permissions: packages: write）。追加シークレット不要。
 name: build-image
 
@@ -227,21 +230,33 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "焼く組: $(jq -r 'map("\(.series)-php\(.php)") | join(" ")' <<<"$matrix")"
 
+  # 系列 × PHP × CPU（amd64 / arm64）ごとに焼き、**タグを付けずに digest で** push する。
+  # タグは次の merge が、両方の CPU がそろったときだけ 1 つの名前（マルチアーキテクチャの index）にまとめて打つ。
+  #
+  # **arm64 は arm64 のランナーでネイティブに焼く**（ubuntu-24.04-arm。public リポジトリは無料）。
+  # QEMU で 1 つのジョブに linux/amd64,linux/arm64 を並べると、composer と pecl のビルドが
+  # エミュレーションになり何倍も遅い。別のジョブにすれば amd64 と並んで走るので、全体の時間はほぼ変わらない。
+  #
+  # **v1.0.27 までは amd64 だけを配っていた。** README・docs/install.md・サイトは「arm64 も可」と書いていたが、
+  # Apple Silicon の Mac や arm64 のサーバー（Graviton など）で `--image` を付けると
+  # `no matching manifest for linux/arm64/v8` で止まっていた。
   build-and-push:
     needs: setup
     if: needs.setup.outputs.mode == 'build' && needs.setup.outputs.targets != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
       # Trivy の結果を Security → Code scanning に載せる
       security-events: write
     strategy:
-      # 1 系列が落ちても他は焼く。**片方だけ古いまま**にならないよう、
-      # 失敗した系列は次のリリースまで前のタグが残る（追跡タグは動かない）。
+      # 1 組が落ちても他は焼く。落ちた組は merge が名前を打たないので、
+      # **片方の CPU だけ新しい**ことにはならず、その組の追跡タグは前のまま残る。
       fail-fast: false
       matrix:
         target: ${{ fromJSON(needs.setup.outputs.targets) }}
+        # **増やすときは merge の `want` も揃える**（そろった数で名前を打つか決めている）
+        arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -254,6 +269,128 @@ jobs:
         # トークンが読み取り専用になり、login 自体が失敗するため）
         if: github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 土台の digest を控え、**その digest で焼く**（PHP_BASE）。タグで焼くと、調べた直後に上流が
+      # 変わったとき、ラベルと中身の土台がずれる。翌日の定期実行はラベルと上流を比べる
+      # （焼き直しは最新リリースの Dockerfile を使うので、PHP_BASE を知らない古い Dockerfile では
+      # 引数が無視され、タグで焼く。そのときだけ数秒のずれがありうる）
+      # **控えるのは index（全 CPU 共通）の digest。** amd64 と arm64 で同じ値になり、ラベルもそろう。
+      # 焼くときは buildx がその index から自分の CPU の版を選ぶ
+      - name: 土台の digest
+        id: base
+        run: |
+          d="$(docker buildx imagetools inspect "php:${{ matrix.target.php }}-fpm-bookworm" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "digest=$d" >> "$GITHUB_OUTPUT"
+          echo "php:${{ matrix.target.php }}-fpm-bookworm = $d"
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/php/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          # タグは付けず digest だけで push する（名前は merge が打つ）。PR では push しない
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          build-args: |
+            ECCUBE_VERSION=${{ matrix.target.eccube }}
+            PHP_VERSION=${{ matrix.target.php }}
+            PHPREDIS_VERSION=${{ matrix.target.phpredis }}
+            PHP_BASE=php:${{ matrix.target.php }}-fpm-bookworm@${{ steps.base.outputs.digest }}
+          labels: |
+            org.opencontainers.image.base.name=docker.io/library/php:${{ matrix.target.php }}-fpm-bookworm
+            org.opencontainers.image.base.digest=${{ steps.base.outputs.digest }}
+          # 焼き直しのときは土台を引き直し、キャッシュを使わない。apt の layer が
+          # 当たると Debian のパッチが入らず、焼き直した意味が無い
+          pull: true
+          no-cache: ${{ needs.setup.outputs.refresh == 'true' }}
+          # 系列 × PHP × CPU ごとにキャッシュを分ける。共有すると 4.3 の layer を 4.4 が
+          # 引き当てて、違う系列の vendor が混ざる。CPU が違う layer はそもそも使えない
+          cache-from: type=gha,scope=${{ matrix.target.series }}-php${{ matrix.target.php }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target.series }}-php${{ matrix.target.php }}-${{ matrix.arch }}
+          # 来歴（どのコミットからどのワークフローが焼いたか）と SBOM をイメージに添付する。
+          # `docker buildx imagetools inspect <ref> --format '{{ json .Provenance }}'` で読める
+          provenance: mode=max
+          sbom: true
+
+      # merge へ digest を渡す。ファイル名が digest（中身は空）。組と CPU ごとに別の artifact
+      - name: digest を渡す
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p "${RUNNER_TEMP}/digests"
+          d='${{ steps.build.outputs.digest }}'
+          touch "${RUNNER_TEMP}/digests/${d#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: digests-${{ matrix.target.series }}-php${{ matrix.target.php }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+      # 脆弱性スキャン。push したイメージを Trivy で見て、結果を Code scanning に載せる。
+      # **落とさない**（exit-code 0）。落とすと、土台の Debian に未修正の CVE が 1 つあるだけで
+      # 毎週の焼き直し（= PHP のパッチ配布）が止まる。修正済み（fixed）の CRITICAL / HIGH だけを
+      # 数え、Security タブで追う。PR（push しない）では走らない。
+      - name: Trivy で脆弱性スキャン
+        if: github.event_name != 'pull_request'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        env:
+          # digest の先は来歴・SBOM 付きの index。どの CPU の版を見るかを明示する
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+        with:
+          # **いま焼いたものを digest で見る。** 以前は焼き直しでもリリースのタグ（-vX.Y.Z）を見ていた。焼き直しはそのタグを
+          # 動かさないので、**焼き直したものではなく、リリースのときのイメージを毎回スキャンしていた。** リポジトリの改名で
+          # 新しい名前にそのタグが無くなり、全部の組が落ちて気づいた。タグ（sha 付きも）は同じコミットの別の実行が
+          # 上書きしうるので、この実行の build-push-action が返した digest で引く
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          format: sarif
+          output: trivy.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: 結果を Code scanning へ
+        if: github.event_name != 'pull_request'
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: trivy.sarif
+          # amd64 は前からの名前のまま（変えると、いまある警告が「もう調べていない」扱いで残る）
+          category: trivy-${{ matrix.target.series }}-php${{ matrix.target.php }}${{ matrix.arch != 'amd64' && format('-{0}', matrix.arch) || '' }}
+
+  # 組ごとに、CPU ごとの digest を 1 つの名前（index）にまとめてタグを打つ。
+  # **全部の CPU がそろった組だけ。** 1 つでも欠けたら打たずに落とす（追跡タグは前のまま。
+  # 片方の CPU だけ新しい、あるいは arm64 が消えた、という名前を配らない）。
+  # ほかの組は待たない（build-and-push の 1 組が落ちても、そろった組は打つ。前からの「1 組が落ちても他は焼く」）。
+  merge:
+    needs: [setup, build-and-push]
+    if: >-
+      !cancelled() && github.event_name != 'pull_request'
+      && needs.setup.outputs.mode == 'build' && needs.setup.outputs.targets != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.setup.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup.outputs.ref }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-${{ matrix.target.series }}-php${{ matrix.target.php }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -275,7 +412,7 @@ jobs:
           [ "$is_default" = "true" ] && bases="${bases} ${series}"
 
           tags=""
-          add() { tags="${tags}${tags:+,}${img}:$1"; }
+          add() { tags="${tags} ${img}:$1"; }
           for b in $bases; do
             # 常に sha 付きを打つ（ロールバックの固定参照）
             add "${b}-${sha}"
@@ -289,75 +426,38 @@ jobs:
             # 手動の試し焼きは sha だけ。追跡タグを動かすと試し焼きが利用者に配られる
           done
 
-          echo "tags=$tags" >> "$GITHUB_OUTPUT"
-          echo "$tags" | tr ',' '\n'
+          echo "tags=${tags# }" >> "$GITHUB_OUTPUT"
+          echo "${tags# }" | tr ' ' '\n'
 
-      # 土台の digest を控え、**その digest で焼く**（PHP_BASE）。タグで焼くと、調べた直後に上流が
-      # 変わったとき、ラベルと中身の土台がずれる。翌日の定期実行はラベルと上流を比べる
-      # （焼き直しは最新リリースの Dockerfile を使うので、PHP_BASE を知らない古い Dockerfile では
-      # 引数が無視され、タグで焼く。そのときだけ数秒のずれがありうる）
-      - name: 土台の digest
-        id: base
+      - name: CPU ごとの版をまとめて名前を打つ
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
         run: |
-          d="$(docker buildx imagetools inspect "php:${{ matrix.target.php }}-fpm-bookworm" --format '{{json .Manifest}}' | jq -r .digest)"
-          echo "digest=$d" >> "$GITHUB_OUTPUT"
-          echo "php:${{ matrix.target.php }}-fpm-bookworm = $d"
+          img="${REGISTRY}/${IMAGE_NAME}"
+          want=2   # build-and-push の matrix.arch の数
+          shopt -s nullglob
+          digests=(*)
+          if [ "${#digests[@]}" -ne "$want" ]; then
+            echo "CPU ごとの版が ${#digests[@]} / ${want} しかそろっていません。名前を打ちません（追跡タグは前のまま）。" >&2
+            exit 1
+          fi
+          args=()
+          for t in $TAGS; do args+=(-t "$t"); done
+          srcs=()
+          for d in "${digests[@]}"; do srcs+=("${img}@sha256:${d}"); done
+          docker buildx imagetools create "${args[@]}" "${srcs[@]}"
 
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: docker/php/Dockerfile
-          push: ${{ github.event_name != 'pull_request' }}
-          # 必要なら linux/arm64 を足す（build 時間は倍近くになる）
-          platforms: linux/amd64
-          build-args: |
-            ECCUBE_VERSION=${{ matrix.target.eccube }}
-            PHP_VERSION=${{ matrix.target.php }}
-            PHPREDIS_VERSION=${{ matrix.target.phpredis }}
-            PHP_BASE=php:${{ matrix.target.php }}-fpm-bookworm@${{ steps.base.outputs.digest }}
-          tags: ${{ steps.tags.outputs.tags }}
-          labels: |
-            org.opencontainers.image.base.name=docker.io/library/php:${{ matrix.target.php }}-fpm-bookworm
-            org.opencontainers.image.base.digest=${{ steps.base.outputs.digest }}
-          # 焼き直しのときは土台を引き直し、キャッシュを使わない。apt の layer が
-          # 当たると Debian のパッチが入らず、焼き直した意味が無い
-          pull: true
-          no-cache: ${{ needs.setup.outputs.refresh == 'true' }}
-          # 系列 × PHP ごとにキャッシュを分ける。共有すると 4.3 の layer を 4.4 が
-          # 引き当てて、違う系列の vendor が混ざる。
-          cache-from: type=gha,scope=${{ matrix.target.series }}-php${{ matrix.target.php }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target.series }}-php${{ matrix.target.php }}
-          # 来歴（どのコミットからどのワークフローが焼いたか）と SBOM をイメージに添付する。
-          # `docker buildx imagetools inspect <ref> --format '{{ json .Provenance }}'` で読める
-          provenance: mode=max
-          sbom: true
-
-      # 脆弱性スキャン。push したイメージを Trivy で見て、結果を Code scanning に載せる。
-      # **落とさない**（exit-code 0）。落とすと、土台の Debian に未修正の CVE が 1 つあるだけで
-      # 毎週の焼き直し（= PHP のパッチ配布）が止まる。修正済み（fixed）の CRITICAL / HIGH だけを
-      # 数え、Security タブで追う。PR（push しない）では走らない。
-      - name: Trivy で脆弱性スキャン
-        if: github.event_name != 'pull_request'
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
-        with:
-          # **いま焼いたものを digest で見る。** 以前は焼き直しでもリリースのタグ（-vX.Y.Z）を見ていた。焼き直しはそのタグを
-          # 動かさないので、**焼き直したものではなく、リリースのときのイメージを毎回スキャンしていた。** リポジトリの改名で
-          # 新しい名前にそのタグが無くなり、全部の組が落ちて気づいた。タグ（sha 付きも）は同じコミットの別の実行が
-          # 上書きしうるので、この実行の build-push-action が返した digest で引く
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
-          format: sarif
-          output: trivy.sarif
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: "0"
-      - name: 結果を Code scanning へ
-        if: github.event_name != 'pull_request'
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
-        with:
-          sarif_file: trivy.sarif
-          category: trivy-${{ matrix.target.series }}-php${{ matrix.target.php }}
+      - name: そろったか確かめる
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          first="${TAGS%% *}"
+          docker buildx imagetools inspect "$first"
+          plats="$(docker buildx imagetools inspect "$first" --format '{{json .Manifest}}' \
+            | jq -r '[.manifests[] | select(.platform.architecture != "unknown") | .platform.architecture] | sort | join(" ")')"
+          echo "CPU: ${plats}"
+          [ "$plats" = "amd64 arm64" ] || { echo "amd64 と arm64 がそろっていません（${plats}）" >&2; exit 1; }
 
   # Dockerfile が変わっていないリリース: 追跡タグに -vX.Y.Z の名前を足すだけ。
   # 元は <系列>-php<版>（直近の焼き直し）。追跡タグ自体は動かさない（もっと新しいパッチが
