@@ -80,6 +80,13 @@ DoctrineMigrations / config / Plugin）と `html/user_data`（独自 CSS/JS）�
   （CVE-2026-109618/109619 の緊急焼き直しが届かずに発覚）。ローカル build の環境は焼き直しを
   受け取れないので `deploy.sh --rebuild`（docs/deploy.md「PHP のパッチを受け取る」）。
   緊急は `workflow_dispatch` の `refresh: true` で当日焼く。
+- **配布イメージは amd64 と arm64 の両方を焼く**（`build-image.yml`）。arm64 は arm64 のランナー（`ubuntu-24.04-arm`）で
+  ネイティブに焼き、CPU ごとに**タグ無し・digest で** push して、`merge` が 1 つの名前（index）にまとめてタグを打つ。
+  **両方そろった組だけ打つ**（片方が落ちたら、その組の追跡タグは前のまま）。QEMU で 1 ジョブに並べないのは、
+  composer と pecl がエミュレーションで何倍も遅くなるため。**v1.0.27 までは amd64 だけ**で、README・install.md・サイトの
+  「arm64 も可」と食い違い、Apple Silicon と Graviton では `--image` が `no matching manifest` で止まっていた。
+  その形の失敗は `image_explain_missing_arch`（`bin/lib/image.sh`）が「手元でビルドする」手順に言い換える。
+  Trivy の Code scanning の category は、amd64 は前からの名前（`trivy-<系列>-php<版>`）、arm64 は末尾に `-arm64`。
 - **ミドルウェアの脆弱性と Docker の設定は「毎日の点検 → PR → 人がマージ」で追う**（`docs/security-updates.md`）。
   設定の決まり（固め・公開範囲・秘密の渡し方・ヘッダ）は `.github/scripts/config_check.py` が展開後の compose で見て、
   compose / docker/ を変える PR を `config-check.yml` が落とす。**決まりを変えたら、このファイルとあちらを揃える。**

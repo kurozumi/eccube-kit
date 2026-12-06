@@ -77,11 +77,40 @@ image_uses_registry() {
 image_provision() { # image_provision docker compose [-f ...]
     if image_uses_registry; then
         echo "[image] 配布イメージを取得します: $(image_ref)"
-        "$@" pull ec-cube
+        "$@" pull ec-cube && return 0
+        image_explain_missing_arch "$(image_ref)"
+        return 1
     else
         echo "[image] イメージをビルドします（EC-CUBE の取得で数分かかります）..."
         "$@" build
     fi
+}
+
+# pull に失敗したとき、そのイメージにこのマシンの CPU 向けの版が無いせいなら、そう言う。
+#
+# docker の言い方は `no matching manifest for linux/arm64/v8 in the manifest list entries` で、
+# 初めての人には「何をすればよいか」が分からない。v1.0.27 までの配布イメージは amd64 だけで、
+# Apple Silicon の Mac や arm64 のサーバー（Graviton など）では `--image` を付けると必ずここで止まっていた。
+# 調べられない（ネットワーク・認証）ときは何も言わない（docker のエラーがそのまま残る）。
+image_explain_missing_arch() { # image_explain_missing_arch <参照>
+    local ref="$1" arch have
+    arch="$(docker info --format '{{.Architecture}}' 2>/dev/null || true)"
+    case "$arch" in
+        aarch64|arm64) arch=arm64 ;;
+        x86_64|amd64)  arch=amd64 ;;
+        *) return 0 ;;
+    esac
+    have="$(docker manifest inspect "$ref" 2>/dev/null \
+        | grep -oE '"architecture": *"[a-z0-9]+"' | grep -oE '"[a-z0-9]+"$' | tr -d '"' \
+        | grep -vx unknown | sort -u | tr '\n' ' ' || true)"
+    [ -n "$have" ] || return 0
+    case " $have" in *" $arch "*) return 0 ;; esac
+    cat >&2 <<EOS
+[image] このイメージには、このマシン（${arch}）向けの版がありません（あるのは: ${have% }）。
+        手元でビルドすれば使えます（初回は 10 分ほど）:
+          .env の ECCUBE_IMAGE= の行を # でコメントにしてから、同じコマンドを打ち直す
+          （bin/init.sh も --image を付けずに打ち直す。付けると .env にまた書かれる）
+EOS
 }
 
 # composer の制約から EC-CUBE の系列を取り出す。
