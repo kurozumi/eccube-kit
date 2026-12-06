@@ -87,6 +87,9 @@ DoctrineMigrations / config / Plugin）と `html/user_data`（独自 CSS/JS）�
   「arm64 も可」と食い違い、Apple Silicon と Graviton では `--image` が `no matching manifest` で止まっていた。
   その形の失敗は `image_explain_missing_arch`（`bin/lib/image.sh`）が「手元でビルドする」手順に言い換える。
   Trivy の Code scanning の category は、amd64 は前からの名前（`trivy-<系列>-php<版>`）、arm64 は末尾に `-arm64`。
+  **ビルドキャッシュ（GHA）は書き出しに失敗しても落とさず（`ignore-error=true`）、焼き直しでは書き出さない。**
+  組 × CPU で 18 scope になり上限 10 GB を押すので、追い出しとぶつかって `error writing layer blob: not_found` で
+  落ちた（push は済んでいたのに、その組だけ merge が名前を打たなかった）。
 - **ミドルウェアの脆弱性と Docker の設定は「毎日の点検 → PR → 人がマージ」で追う**（`docs/security-updates.md`）。
   設定の決まり（固め・公開範囲・秘密の渡し方・ヘッダ）は `.github/scripts/config_check.py` が展開後の compose で見て、
   compose / docker/ を変える PR を `config-check.yml` が落とす。**決まりを変えたら、このファイルとあちらを揃える。**
