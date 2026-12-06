@@ -310,8 +310,18 @@ jobs:
           no-cache: ${{ needs.setup.outputs.refresh == 'true' }}
           # 系列 × PHP × CPU ごとにキャッシュを分ける。共有すると 4.3 の layer を 4.4 が
           # 引き当てて、違う系列の vendor が混ざる。CPU が違う layer はそもそも使えない
+          #
+          # **キャッシュの書き出しに失敗しても落とさない**（ignore-error=true）。キャッシュは速くするためだけのもので、
+          # イメージの push はその前に済んでいる。落とすと、その組は merge が名前を打たず、焼き直しが 1 日届かない。
+          # 実際に v1.0.27 の後の焼き直しで 4.2-php8.2 の amd64 が `error writing layer blob: not_found` で落ちた
+          # （push は成功していた。キャッシュの使用量が上限 10 GB の手前 8.9 GB だった）。
+          #
+          # **焼き直し（refresh）は書き出さない。** no-cache で読まないうえ、土台の digest は日ごとに変わるので、
+          # 書いた layer を次に当てられることがほとんど無い。毎日 18 組ぶん mode=max で書くと、上限を押して
+          # 古いものの追い出しと書き込みがぶつかる。読むのはリリースと PR の build だけ
+          # （空文字の cache-to は「書き出さない」）。
           cache-from: type=gha,scope=${{ matrix.target.series }}-php${{ matrix.target.php }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target.series }}-php${{ matrix.target.php }}-${{ matrix.arch }}
+          cache-to: ${{ needs.setup.outputs.refresh != 'true' && format('type=gha,mode=max,ignore-error=true,scope={0}-php{1}-{2}', matrix.target.series, matrix.target.php, matrix.arch) || '' }}
           # 来歴（どのコミットからどのワークフローが焼いたか）と SBOM をイメージに添付する。
           # `docker buildx imagetools inspect <ref> --format '{{ json .Provenance }}'` で読める
           provenance: mode=max
