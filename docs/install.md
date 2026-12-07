@@ -108,7 +108,10 @@ EC-CUBE 本体はイメージの中にあり、このリポジトリには 1 フ
 cp .env.example .env
 ```
 
-`ECCUBE_AUTH_MAGIC` と DB・管理者のパスワードは次の手順（`bin/init.sh`）が生成するので触らなくてよい
+`ECCUBE_AUTH_MAGIC` と DB のパスワードは次の手順（`bin/init.sh`）が生成するので触らなくてよい。
+管理者（ログイン ID `admin`）のパスワードは、`bin/init.sh` を端末から打つと聞かれる（空のまま Enter で自動生成し、最後に一度だけ表示）。
+端末でないとき（CI・`ssh host bin/init.sh`）は自動生成。**インストールが済んだら `.env` からもコンテナからも消す**
+（インストールの瞬間にしか効かず、残すと平文のまま `docker inspect` やバックアップに写るため）。忘れたら `bin/admin-password.sh`
 （**まだ既定値のものだけ**が対象。DB がもう作られていれば書き換えない）。
 
 配布イメージを引くなら `ECCUBE_IMAGE` を書く……のでもよいが、`bin/init.sh --image=<タグ>` に渡せば
@@ -172,7 +175,7 @@ URL とログイン情報を表示する**。Docker が無い・動いていな�
 | 用途 | URL |
 |---|---|
 | フロント | http://localhost:8080/ |
-| 管理画面 | http://localhost:8080/<ECCUBE_ADMIN_ROUTE>/ （`bin/init.sh` が `admin-<乱数>` にして表示。ログイン ID `admin`、パスワードは `.env` の `ECCUBE_ADMIN_PASS`） |
+| 管理画面 | http://localhost:8080/<ECCUBE_ADMIN_ROUTE>/ （`bin/init.sh` が `admin-<乱数>` にして表示。ログイン ID `admin`、パスワードは `bin/init.sh` を打ったときに決めたもの。自動で作ったときは最後に一度だけ表示。`.env` には残らない。忘れたら `bin/admin-password.sh`） |
 | メール確認（開発） | http://localhost:8025/ |
 | DB 管理（開発） | http://localhost:8081/ |
 

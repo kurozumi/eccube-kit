@@ -19,6 +19,8 @@ done
 cd "$(dirname "$0")/.."
 # shellcheck source=lib/image.sh
 . "$(dirname "$0")/lib/image.sh"
+# shellcheck source=lib/admin-pass.sh
+. "$(dirname "$0")/lib/admin-pass.sh"
 
 # ── 前提の確認。初めての人が最初につまずくところなので、日本語で「何をすればよいか」まで出す ──
 if ! command -v docker >/dev/null 2>&1; then
@@ -65,6 +67,12 @@ fi
 set_env() { # set_env KEY VALUE
     tmp="$(mktemp)"
     sed "s|^${1}=.*|${1}=${2}|" .env > "$tmp" && mv "$tmp" .env
+}
+# 管理者のパスワードは人が打つので、何が入っていても壊さない（set_env の sed は | & \ で壊れる）。
+# 単引用符で囲む: compose は .env の $ を変数として展開するが、単引用符の中は展開しない（' は admin_pass_problem が弾く）
+set_env_admin_pass() { # set_env_admin_pass VALUE
+    tmp="$(mktemp)"
+    V="$1" awk 'BEGIN { v = ENVIRON["V"] } /^ECCUBE_ADMIN_PASS=/ { print "ECCUBE_ADMIN_PASS=\047" v "\047"; next } { print }' .env > "$tmp" && mv "$tmp" .env
 }
 
 # DB_ENGINE に合わせて compose ファイルの並びを .env に固定する。
@@ -144,12 +152,29 @@ if [ "$db_ready" = 0 ]; then
     esac
     [ "${gen_db:-0}" = 1 ] && echo "[init] DB_PASSWORD / DB_ROOT_PASSWORD を生成しました"
     # 初期管理者。本体の fixtures が ECCUBE_ADMIN_USER / ECCUBE_ADMIN_PASS を読む（既定 admin / password）。
-    # 既定のままだと bin/publish.sh が止める（#108）。管理画面の URL も推測されにくくする
+    # 既定のままだと bin/publish.sh が止める（#108）。管理画面の URL も推測されにくくする。
+    # **端末から打たれたら人に決めてもらう**（空のまま Enter で自動生成）。CI・ssh のコマンドでは自動生成。
+    # インストールが通ったら .env から消す（下の admin_pass_forget）。fixtures を入れる瞬間にしか効かず、
+    # 残すと平文のまま .env・docker inspect・バックアップ（host.env）に写り続けるため。
     case "$(env_val ECCUBE_ADMIN_PASS)" in
         ""|password)
-            set_env ECCUBE_ADMIN_PASS "$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-20)"
+            ADMIN_PASS=""
+            if admin_pass_can_ask; then
+                echo "[init] 管理画面の管理者（ログイン ID: admin）のパスワードを決めてください。"
+                admin_pass_ask "何も打たずに Enter なら自動で作り、最後に一度だけ表示します。"
+            fi
+            if [ -n "$ADMIN_PASS" ]; then
+                admin_pass_from=typed
+            else
+                ADMIN_PASS="$(admin_pass_generate)"; admin_pass_from=generated
+            fi
+            set_env_admin_pass "$ADMIN_PASS"
             case "$(env_val ECCUBE_ADMIN_ROUTE)" in ""|admin) set_env ECCUBE_ADMIN_ROUTE "admin-$(openssl rand -hex 3)" ;; esac
-            echo "[init] 管理者のパスワードと管理画面の URL を生成しました（.env の ECCUBE_ADMIN_PASS / ECCUBE_ADMIN_ROUTE）" ;;
+            if [ "$admin_pass_from" = typed ]; then
+                echo "[init] 管理者のパスワードを受け取り、管理画面の URL を生成しました（インストールが済んだら .env から消します）"
+            else
+                echo "[init] 管理者のパスワードと管理画面の URL を生成しました（パスワードは最後に表示し、.env からは消します）"
+            fi ;;
     esac
     # Redis の認証（redis プロファイルを使うときに効く。URL にも埋める。#117）
     if [ -z "$(env_val REDIS_PASSWORD)" ]; then
@@ -211,7 +236,6 @@ EOS
 fi
 port="$(grep -E '^HTTP_PORT=' .env | head -1 | cut -d= -f2- || true)"; port="${port:-8080}"
 route="$(grep -E '^ECCUBE_ADMIN_ROUTE=' .env | head -1 | cut -d= -f2- || true)"; route="${route:-admin}"
-apass="$(grep -E '^ECCUBE_ADMIN_PASS=' .env | head -1 | cut -d= -f2- || true)"
 mport="$(grep -E '^MAILPIT_UI_PORT=' .env | head -1 | cut -d= -f2- || true)"; mport="${mport:-8025}"
 # 初回は EC-CUBE の取得とインストールで数分かかる。終わるまでここで待つ（人に logs を見に行かせない）
 printf '[init] セットアップ中（初回は 2〜10 分）。終わるまで待ちます '
@@ -232,6 +256,26 @@ if [ "$ok" != 1 ]; then
     echo "[init] 15 分待っても応答がありません。docker compose logs -f ec-cube で進み具合を見てください。" >&2
     exit 1
 fi
+# インストールが済んだので、管理者のパスワードを .env から消し、コンテナにも残さない（作り直す）。
+# 店が応答した＝ fixtures は入った。応答しなかったら上で止まるので、.env に残り、打ち直せばそのまま使われる。
+# 消したあとの .env は空で、compose は既定の password を渡す（使われるのは DB を空にして入れ直すときだけ。
+# そのときは entrypoint が警告し、publish.sh が止める）。
+admin_pass_note=""
+case "$(env_val ECCUBE_ADMIN_PASS)" in
+    ""|password) ;;
+    *)
+        set_env ECCUBE_ADMIN_PASS ""
+        if docker compose up -d --wait ec-cube >/dev/null 2>&1; then
+            admin_pass_note="（.env とコンテナからは消しました。忘れたら bin/admin-password.sh で入れ直せます）"
+        else
+            admin_pass_note="（.env からは消しました。コンテナの作り直しに失敗したので docker compose up -d ec-cube を打ってください）"
+        fi ;;
+esac
+case "${admin_pass_from:-}" in
+    generated) apass_line="パスワード: ${ADMIN_PASS}  ← 自動で作りました。いま控えてください" ;;
+    typed)     apass_line="パスワード: 入力したもの" ;;
+    *)         apass_line="パスワード: インストールのときに決めたもの" ;;
+esac
 cat <<EOS
 
 [init] できました。
@@ -239,9 +283,10 @@ cat <<EOS
   お店      : http://localhost:${port}/
   管理画面  : http://localhost:${port}/${route}/
               ログイン ID: admin
-              パスワード: ${apass:-（.env の ECCUBE_ADMIN_PASS）}
+              ${apass_line}
+              ${admin_pass_note}
   メール確認: http://localhost:${mport}/  （送ったメールはここに届く。外には出ない）
 
   次にやること: docs/handbook.md（毎日の 3 コマンド）。困ったら bin/plugin.sh doctor
-  ログイン情報は .env にも入っています（.env は git に入れないでください）
+  .env には DB のパスワードなどが入っています（.env は git に入れないでください）
 EOS

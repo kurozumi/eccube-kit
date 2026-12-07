@@ -17,14 +17,16 @@
 bin/init.sh --image=ghcr.io/kurozumi/eccube-kit/ec-cube:4.3-php8.3   # これだけ。.env を作り、パスワード類を生成し、空いているポートを選び、起動して、終わるまで待つ（初回は数分）
 ```
 
-終わると **お店の URL・管理画面の URL（`admin-<乱数>`）・ログイン ID・パスワード** が表示される
-（`.env` にも入っている）。ポートは 8080 が使われていれば自動で別の番号になるので、
+端末から打つと、途中で管理者のパスワードを聞かれる（空のまま Enter で自動生成）。**AI が打つ（端末でない）と
+自動生成になり、パスワードは最後に一度だけ表示される。その場で人に伝える。`.env` には残らない**（忘れたら人が
+`bin/admin-password.sh`）。終わると **お店の URL・管理画面の URL（`admin-<乱数>`）・ログイン ID** が表示される。ポートは 8080 が使われていれば自動で別の番号になるので、
 表示された URL を使う。Docker が無い・動いていないときは、その旨と入れ方が表示される。
 
 ## 毎日
 
 ```bash
 bin/plugin.sh doctor                     # おかしいときは、まずこれ（日本語で理由が出る）
+bin/admin-password.sh                    # 管理者のパスワードを忘れたとき（人が端末で打つ）
 git add -A && git commit -m "何を直したか" && git push   # 控えを送る（管理画面が作ったページや CSS も含めて全部。.env は .gitignore が除く）
 bin/deploy.sh --remote=<host>:<path>     # サーバーに反映（退避 → メンテ ON → pull → migration → 確認 → OFF）
 ```
