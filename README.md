@@ -113,7 +113,7 @@ bin/init.sh --image=ghcr.io/kurozumi/eccube-kit/ec-cube:4.3-php8.3
 | 用途 | URL |
 |------|-----|
 | フロント | http://localhost:8080/ |
-| 管理画面 | http://localhost:8080/<ECCUBE_ADMIN_ROUTE>/ （`bin/init.sh` が `admin-<乱数>` にして表示。ログイン ID `admin`、パスワードは `.env` の `ECCUBE_ADMIN_PASS`） |
+| 管理画面 | http://localhost:8080/<ECCUBE_ADMIN_ROUTE>/ （`bin/init.sh` が `admin-<乱数>` にして表示。ログイン ID `admin`、パスワードは `bin/init.sh` を打ったときに決めたもの。自動で作ったときは最後に一度だけ表示。`.env` には残らない。忘れたら `bin/admin-password.sh`） |
 | Mailpit UI | http://localhost:8025/ |
 | phpMyAdmin | http://localhost:8081/ |
 

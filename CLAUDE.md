@@ -322,6 +322,16 @@ DoctrineMigrations / config / Plugin）と `html/user_data`（独自 CSS/JS）�
   これを踏み、`|| true` で隠れて**設定の変更がコンテナに入っていなかった**。いまは `var/build/<env>` も一緒に消し、
   失敗は `注意:` で出す。entrypoint の `cache:clear` も `warm_cache` と同じ 1G で打つ（256M では 4.3 + 37 プラグインで
   落ちていた。これも隠れていた）。本体の `eccube:cache:build` は 256M ではテンプレートの事前コンパイルで落ちた（4.4 + 37 プラグイン）ので、ここでは使っていない。
+- **管理者のパスワードは `.env` に残さない。** `ECCUBE_ADMIN_PASS` は本体の fixtures がインストールの瞬間に読むだけで、
+  そのあとは DB のハッシュが正。以前は平文のまま `.env` に残り、`docker inspect`（compose が環境変数で渡す）と
+  バックアップの `host.env` にも写り続けた。いまは `init.sh` が端末なら人に聞き（空で Enter・端末でないときは自動生成して
+  最後に一度だけ表示）、店が応答したら `.env` を空にしてコンテナを作り直す。空のとき compose は既定の `password` を渡す
+  （**空文字を渡さない。** 本体の `env()` は空文字をそのまま返すので、DB を空にして入れ直すと空のパスワードの管理者ができる。
+  `password` なら entrypoint が警告し publish が止める）。決まりは全系列で通るもの（15 文字以上・半角・英字と数字。
+  4.3 は 12 文字以上で `[!-~]` と英字・数字、4.4 は 15 文字以上で全角可。`bin/lib/admin-pass.sh`）。`.env` には単引用符で書く
+  （compose は `$` を展開する。`'` は弾く）。忘れたら `bin/admin-password.sh`（Member は全系列 `algorithm: auto` なので
+  native のハッシュを入れて salt を空にする。`bin/lib/admin-password-set.php`）。**サーバー（`bootstrap-server.sh` →
+  `init.sh --no-start`）では、インストールがサーバーの最初の起動で走るので、それまで `.env` に残る**（消すのは未対応）。
 - **本番モードでは「キャッシュが古い」こと自体はエラーにならない。** ファイルを足しても
   コンパイル済みコンテナには入らないので、**足したサービスやタグだけが例外も 500 も
   出さずに効かない**。実例: 承認対象を決めるタグ付きサービスを1つ足したのに古い並びが
@@ -588,7 +598,8 @@ DoctrineMigrations / config / Plugin）と `html/user_data`（独自 CSS/JS）�
 ## よく使う操作
 
 ```bash
-bin/init.sh                    # 初回セットアップ
+bin/init.sh                    # 初回セットアップ（端末なら管理者のパスワードを聞く）
+bin/admin-password.sh          # 管理者のパスワードを入れ直す（忘れたとき）
 bin/deploy.sh                  # 自分のコードを反映。退避→メンテ ON→pull→migration→プラグインDB→proxy→
                                # キャッシュ→疎通→OFF。失敗したら ON のまま止まる（壊れた画面を出さない）
 bin/self-update.sh             # この環境自体を新しいリリースへ（--check で確認だけ）

@@ -81,7 +81,7 @@ if [ "${FORCE_PUBLISH:-0}" != "1" ] && printf '%s\n' "$services" | grep -qx db; 
         DEFAULT)
             echo "[publish] エラー: 管理者 admin のパスワードが既定の「password」のままです。公開を中止しました。" >&2
             echo "          管理画面 → 設定 → システム設定 → メンバー管理 で変えてから、もう一度実行してください。" >&2
-            echo "          （新規環境なら .env の ECCUBE_ADMIN_PASS を変えて docker compose down -v で作り直し）" >&2
+            echo "          （入れないなら bin/admin-password.sh で入れ直せます）" >&2
             echo "          それでも公開する場合: FORCE_PUBLISH=1 bin/publish.sh" >&2
             exit 1 ;;
         OK)   echo "[publish] 管理者パスワード: 既定値ではない" ;;
