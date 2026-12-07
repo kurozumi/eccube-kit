@@ -292,8 +292,11 @@ migrate_installed() {
         return 0
     fi
     # 古いコンパイル済みコンテナで確かめない（git pull で消えたクラスを指していると、コンソールが起動しない）。
-    # このあと cache:clear で作り直すので、ここで消してよい
-    rm -rf "$APP_DIR/var/cache/${APP_ENV:-prod}" 2>/dev/null || true
+    # このあと cache:clear で作り直すので、ここで消してよい。
+    # 4.4 はコンパイル済みコンテナを var/build に置く。var/cache だけ消すと、コンソールは var/build の
+    # コンテナをそのまま使って var/cache/<env> を作らず、続く cache:clear が「Unable to write in
+    # var/cache/<env>」で失敗する（設定の変更がコンテナに入らない）。だから両方消す。4.3 以前は var/build が無い
+    rm -rf "$APP_DIR/var/cache/${APP_ENV:-prod}" "$APP_DIR/var/build/${APP_ENV:-prod}" 2>/dev/null || true
     local st
     st="$(runuser -u www-data -- php bin/console doctrine:migrations:up-to-date --no-interaction 2>&1)" && {
         log "インストール済み。未適用の migration はありません。"
@@ -360,6 +363,26 @@ INSTALL_FAILED="$APP_DIR/var/.eccube_install_failed"
 clear_twig_runtime() {
     rm -rf "$APP_DIR"/var/runtime/*/twig 2>/dev/null || true
 }
+# キャッシュを作り直す（cache:clear の前に clear_twig_runtime、後に htmlpurifier を確かめる）。
+# EC-CUBE 4.4 は cache:clear のあとに var/cache/<env>/htmlpurifier が残らないことがある。4.4 では
+# コンテナが var/build にあり、リクエストはそれを使い続けて作り直さない（cache_warmer が走らない）ので、
+# 無いまま HTMLPurifier の User Warning が出続ける。APP_DEBUG=1 では例外になって、新着情報のブロックを
+# 載せたページ（トップ）が 500 になる（init.sh の待ちが 15 分で切れる）。本番では警告だけで、
+# HTMLPurifier のキャッシュが効かない。cache:warmup が作る。4.3 以前は cache:clear で残るので何もしない。
+# 失敗は止めないが、黙らない（以前は || true で、4.4 の cache:clear の失敗が見えなかった）。
+# メモリ上限は bin/plugin.sh の warm_cache と同じ 1G（PLUGIN_CACHE_MEMORY_LIMIT で変えられる）。
+# php.ini の 256M では、プラグインを数十個入れた店の warmup が Allowed memory size で落ちる
+# （4.3 + 37 個で踏んだ。|| true で隠れていて、起動のたびに古いコンテナのまま動いていた）。
+rebuild_cache() {
+    local limit="${PLUGIN_CACHE_MEMORY_LIMIT:-1G}"
+    clear_twig_runtime
+    runuser -u www-data -- php -d memory_limit="$limit" bin/console cache:clear --no-interaction \
+        || log "注意: cache:clear が失敗しました。設定の変更がコンテナに入っていないかもしれません。"
+    if [ ! -d "$APP_DIR/var/cache/${APP_ENV:-prod}/htmlpurifier" ]; then
+        runuser -u www-data -- php -d memory_limit="$limit" bin/console cache:warmup --no-interaction >/dev/null \
+            || log "注意: cache:warmup が失敗しました（var/cache/${APP_ENV:-prod}/htmlpurifier がありません）。"
+    fi
+}
 # ECCUBE_SKIP_CACHE_CLEAR=1: cache:clear もスキップする。
 # 同一ホストで --scale する際、レプリカは同じ eccube_app ボリューム（var/cache）を
 # 共有するため、追加レプリカの cache:clear が稼働中レプリカのコンパイル済み
@@ -369,8 +392,7 @@ if [ "${ECCUBE_SKIP_DB_INIT:-0}" = "1" ]; then
         log "scale レプリカ: DB 初期化・cache:clear ともスキップ"
     else
         log "app ロール: DB 初期化/マイグレーションをスキップ（cache:clear のみ）"
-        clear_twig_runtime
-        runuser -u www-data -- php bin/console cache:clear --no-interaction || true
+        rebuild_cache
     fi
 else
     # **install するかは、DB を見て決める。** eccube:install は最初に doctrine:schema:drop --force を打つ。
@@ -414,8 +436,7 @@ else
         if runuser -u www-data -- php bin/console eccube:install --no-interaction; then
             rm -f "$INSTALL_FAILED"
             runuser -u www-data -- php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration || true
-            clear_twig_runtime
-            runuser -u www-data -- php bin/console cache:clear --no-interaction || true
+            rebuild_cache
             touch "$MARKER"
             log "セットアップ完了"
             log "管理画面: /${ECCUBE_ADMIN_ROUTE:-admin}/  ログイン ID: ${ECCUBE_ADMIN_USER:-admin}  パスワード: .env の ECCUBE_ADMIN_PASS"
@@ -444,8 +465,7 @@ else
         migrate_installed
         # bind-mount した app/config・app/Customize の変更を prod のコンパイル済み
         # コンテナへ反映するため、毎起動でキャッシュを作り直す（dev では無害）。
-        clear_twig_runtime
-        runuser -u www-data -- php bin/console cache:clear --no-interaction || true
+        rebuild_cache
     fi
 fi
 
