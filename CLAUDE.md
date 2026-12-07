@@ -312,6 +312,16 @@ DoctrineMigrations / config / Plugin）と `html/user_data`（独自 CSS/JS）�
   出ない）。`bin/plugin.sh`（`clear_twig_runtime`）と entrypoint が `cache:clear` の前に消す。
   テストも同じで、`bin/test.sh` は `var/runtime/test/twig` も消す。本体の `eccube:cache:build` も
   ここを消す。
+- **EC-CUBE 4.4 は `cache:clear` のあとに `var/cache/<env>/htmlpurifier` が残らないことがある。** 4.4 のコンテナは
+  `var/build` にあり、リクエストはそれを使い続けて作り直さない（cache_warmer が走らない）ので、無いまま HTMLPurifier の
+  User Warning が出続ける。`APP_DEBUG=1` では例外になって新着情報のブロックを載せたトップが 500 になり、`init.sh` の
+  待ちが 15 分で切れる（sandbox で踏んだ）。本番では警告だけで、HTMLPurifier のキャッシュが効かない。残るかどうかは
+  直前のキャッシュの状態で変わる。entrypoint の `rebuild_cache` と `bin/plugin.sh` の `warm_cache` は、無ければ
+  `cache:warmup` で作る。**4.4 で `var/cache/<env>` だけを消さない。** コンソールが `var/build` のコンテナをそのまま使って
+  `var/cache/<env>` を作らず、続く `cache:clear` が「Unable to write in var/cache/<env>」で落ちる。entrypoint は起動のたびに
+  これを踏み、`|| true` で隠れて**設定の変更がコンテナに入っていなかった**。いまは `var/build/<env>` も一緒に消し、
+  失敗は `注意:` で出す。entrypoint の `cache:clear` も `warm_cache` と同じ 1G で打つ（256M では 4.3 + 37 プラグインで
+  落ちていた。これも隠れていた）。本体の `eccube:cache:build` は 256M ではテンプレートの事前コンパイルで落ちた（4.4 + 37 プラグイン）ので、ここでは使っていない。
 - **本番モードでは「キャッシュが古い」こと自体はエラーにならない。** ファイルを足しても
   コンパイル済みコンテナには入らないので、**足したサービスやタグだけが例外も 500 も
   出さずに効かない**。実例: 承認対象を決めるタグ付きサービスを1つ足したのに古い並びが
