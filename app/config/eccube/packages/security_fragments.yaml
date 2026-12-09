@@ -1,0 +1,21 @@
+# Symfony の fragments（ESI）を切る。公開の入口 /_fragment を作らない。
+#
+# なぜ: EC-CUBE 4.0〜4.3 は本体の framework.yaml で esi / fragments が有効で、/_fragment が
+# 外から開ける。ECCUBE_AUTH_MAGIC が初期値・空・第三者に知られた値だと、署名付きの要求で
+# ログインなしに管理画面の機能を動かされる（会員 CSV の持ち出し、コマンド実行の事例あり。
+# 2026-12 のイーシーキューブ社の注意喚起）。4.4 は本体が既定で切った（256a576ac）。
+#
+# 本体のブロック描画は inline のフラグメントレンダラ（{{ render(path(...)) }}）だけで、
+# /_fragment も ESI も使わない。切っても表示は変わらない。
+#
+# ▸ ファイル名は framework.yaml より後ろに並ぶ名前にすること。Symfony は packages/ の
+#   yaml を名前順に読んで後勝ちでマージするので、前に並ぶと本体の enabled: true に負ける。
+#   framework.yaml という名前にもしない（entrypoint のマージはファイル単位のコピーなので、
+#   本体の framework.yaml を丸ごと置き換えてしまう）。
+#
+# ▸ render_esi() / render_hinclude() と HTTP キャッシュ（ESI）を本当に使うときだけ、
+#   この後ろに並ぶ名前（例: zz_enable_fragments.yaml）で true に戻す。nginx の
+#   /_fragment の遮断（docker/nginx/default.conf）も合わせて見直すこと。
+framework:
+    esi: { enabled: false }
+    fragments: { enabled: false }

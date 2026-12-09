@@ -79,6 +79,12 @@ pages() {
         echo "  ${p} ${code}"
         case "$code" in 000|5*) bad="${bad} ${p}(${code})" ;; esac
     done
+    # /_fragment（Symfony の fragments の入口）は nginx で塞いでいる。開いていれば 4.0〜4.3 で危ない
+    for p in /_fragment /index.php/_fragment; do
+        code="$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-Proto: https' "${base}${p}")" || code=000
+        echo "  ${p} ${code}"
+        [ "$code" = 404 ] || bad="${bad} ${p}(${code}。404 のはず)"
+    done
     [ -z "$bad" ] || fail "開かないページ:${bad}"
 }
 
