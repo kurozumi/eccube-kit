@@ -44,7 +44,8 @@ cd "$(dirname "$0")/.."
 # shellcheck source=lib/theme.sh
 . bin/lib/theme.sh   # theme_unsaved_dirs（doctor が upgrade で消えるテーマを知らせる）
 
-ec()  { docker compose exec -T ec-cube runuser -u www-data -- php bin/console "$@"; }
+ec_env=()   # sync が ECCUBE_KIT_DROP_GUARD を足す（列が消える更新を、打つ前に止める）
+ec()  { docker compose exec -T ${ec_env[@]+"${ec_env[@]}"} ec-cube runuser -u www-data -- php bin/console "$@"; }
 die() { echo "[plugin] エラー: $*" >&2; exit 1; }
 # plugin_state <Code> … dtb_plugin での状態を出す: enabled / disabled / missing。DB を読めなければ失敗
 plugin_state() {
@@ -124,6 +125,47 @@ clear_runtime_cache() {
 #   cache:pool:clear --all      → install 成功
 prepare_plugin_command() {
     clear_metadata_cache
+}
+
+# スキーマ更新で列が消えるなら打つ前に止める（app/config/eccube/packages/lib/RenameSafeSchemaService.php の 3.）。
+# **ホストの設定がコンテナへ写るのは起動のときだけ。** キットを新しくした最初の deploy では、コンテナが作り直されず
+# 古いクラスのまま動いていることがある。古いクラスは印（環境変数）を知らず、黙って消すので、先に写しておく。
+enable_drop_guard() {
+    docker compose exec -T ec-cube sh -c '
+        set -e
+        src=/opt/eccube-config/packages; dst=/var/www/html/app/config/eccube/packages
+        grep -q ECCUBE_KIT_DROP_GUARD "$src/lib/RenameSafeSchemaService.php"
+        had=1; [ -f "$dst/schema_rename_guard.php" ] || had=0
+        mkdir -p "$dst/lib"
+        cp "$src/lib/RenameSafeSchemaService.php" "$dst/lib/"
+        cp "$src/schema_rename_guard.php" "$dst/"
+        chown -R www-data:www-data "$dst/lib" "$dst/schema_rename_guard.php"
+        # 差し込みの設定が無かったなら、組み立て済みのコンテナはこのクラスを使わない。組み立て直させる
+        [ "$had" = 1 ] || rm -rf /var/www/html/var/cache/prod /var/www/html/var/build/prod
+    ' || die "列が消えないかの確かめ（RenameSafeSchemaService.php）を用意できませんでした。プラグインの DB は変えていません。"
+    ec_env=(-e ECCUBE_KIT_DROP_GUARD=1)
+}
+# sync の前の準備（1 回だけ）
+prepare_sync() {
+    [ "$prepared" = 1 ] && return 0
+    if [ "${PLUGIN_ALLOW_DROP:-0}" = 1 ]; then
+        echo "[plugin] 注意: PLUGIN_ALLOW_DROP=1 なので、列が消える更新も止めません"
+    else
+        enable_drop_guard
+    fi
+    prepare_plugin_command
+    prepared=1
+}
+drop_guard_hint() {
+    [ "${#ec_env[@]}" -gt 0 ] || return 0
+    cat >&2 <<'EOS'
+[plugin] 「DB の列かテーブルが消える」で止まったなら、よくある原因はこの 2 つです:
+   - プラグインの新しい版が、その列を使わなくなった
+   - 4.2 / 4.3 で、無効にしているプラグインの列が残っている（有効にすれば止まりません）
+  消したくなければ、プラグインを前の版に戻して、もう一度反映してください。
+  データが消えてよいと確かめたときだけ: DEPLOY_ALLOW_DROP=<プロジェクト名> bin/deploy.sh …
+  （bin/plugin.sh sync を直接打つなら PLUGIN_ALLOW_DROP=1）
+EOS
 }
 
 # EC-CUBE 4.4 のコンパイル済みテンプレート（var/runtime/<env>/twig）を消す。
@@ -313,6 +355,7 @@ clean_leftovers() {
 # 死ぬ前にキャッシュを組み立て直す。消したまま止めると全ページ 500 になる。
 schema_update() {
     if ! ec eccube:plugin:schema-update "$1"; then
+        drop_guard_hint
         settle
         die "eccube:plugin:schema-update が失敗しました（$1）。
        プラグインは有効なまま、エンティティ拡張の列がテーブルに無い可能性があります。
@@ -507,15 +550,16 @@ PHP
         fi
         stamp="var/plugin-sync/$code.entity"
         if [ -n "$filever" ] && [ "$filever" != "$dbver" ]; then
-            [ "$prepared" = 1 ] || { prepare_plugin_command; prepared=1; }
+            prepare_sync
             echo "[plugin] $code: 版が変わりました（${dbver} → ${filever}）。本体の更新処理を流します"
             if ! ec eccube:plugin:update "$code"; then
+                drop_guard_hint
                 settle
                 die "eccube:plugin:update が失敗しました（$code）。上のエラーを直してから、もう一度打ってください"
             fi
             did=1
         elif [ "$ehash" != "-" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" != "$ehash" ]; then
-            [ "$prepared" = 1 ] || { prepare_plugin_command; prepared=1; }
+            prepare_sync
             echo "[plugin] $code: エンティティが前回から変わりました。スキーマを更新します"
             schema_update "$code"
             did=1

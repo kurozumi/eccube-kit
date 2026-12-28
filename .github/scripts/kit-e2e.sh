@@ -4,7 +4,8 @@
 #   .github/scripts/kit-e2e.sh <系列 4.2|4.3|4.4> <mysql|postgresql>
 #
 # 流れ: init → ページが開く → security.sh check → backup → DB を変えて restore（戻ったか）→
-#       同じ系列で upgrade（作り直し・migration・ページの確認・切り戻しの仕組みを通る）→ ページが開く → doctor
+#       同じ系列で upgrade（作り直し・migration・ページの確認・切り戻しの仕組みを通る）→ ページが開く → doctor →
+#       会員・注文・画像を置いて本番構成で起動 → deploy（データが残るか。列が消える更新は止まるか）→ reset.sh が止まる
 #
 # **使い捨ての場所でだけ動かす。** .env を作り直すので、.env がすでにある場所では動かない（店の .env を消さないため）。
 # 手元で試すなら git worktree を作って、その中で打つ。CI（GITHUB_ACTIONS=true）はまっさらな checkout なので気にしない。
@@ -151,6 +152,132 @@ endstep
 
 step "plugin.sh doctor"
 bin/plugin.sh doctor
+endstep
+
+# ---------------------------------------------------------------- 本番構成で deploy（店のデータが残るか）
+# 会員・注文・商品画像・独自の CSS を置いて本番構成で動かし、deploy を通すたびに 1 つも変わっていないことを見る。
+# プラグイン（KitE2e）は会員の表に列を足すもの。版を上げて、列が増える・消えるの両方を試す。
+plugin_version() { # plugin_version <版> <足す列…>
+    local ver="$1" d=app/Plugin/KitE2e c
+    shift
+    mkdir -p "$d/Entity"
+    printf '{"name": "ec-cube/kite2e", "version": "%s", "description": "kit-e2e", "type": "eccube-plugin", "extra": {"code": "KitE2e"}}\n' "$ver" > "$d/composer.json"
+    # 4.2 / 4.3 はアノテーション、4.4 は属性で読む。両方書いておく
+    {
+        cat <<'PHP'
+<?php
+
+namespace Plugin\KitE2e\Entity;
+
+use Doctrine\ORM\Mapping as ORM;
+use Eccube\Annotation\EntityExtension;
+
+/**
+ * @EntityExtension("Eccube\Entity\Customer")
+ */
+#[\Eccube\Attribute\EntityExtension(\Eccube\Entity\Customer::class)]
+trait CustomerTrait
+{
+PHP
+        for c in "$@"; do
+            printf '    /** @ORM\\Column(name="%s", type="string", length=255, nullable=true) */\n' "$c"
+            printf "    #[ORM\\\\Column(name: '%s', type: 'string', length: 255, nullable: true)]\n" "$c"
+            printf '    private $%s;\n\n' "$c"
+        done
+        echo '}'
+    } > "$d/Entity/CustomerTrait.php"
+}
+image_path=/var/www/html/html/upload/save_image/kit-e2e.png
+shop_data() { # 店のデータの写し（反映の前後で比べる）
+    sql "SELECT id, name01, email, kit_e2e_memo FROM dtb_customer ORDER BY id" || return 1
+    sql "SELECT id, name01, customer_id, payment_total FROM dtb_order ORDER BY id" || return 1
+    sql "SELECT id, name FROM dtb_product ORDER BY id" || return 1
+    sql "SELECT id, login_id, password FROM dtb_member ORDER BY id" || return 1
+    docker compose exec -T ec-cube sha256sum "$image_path" || return 1
+    cksum html/user_data/kit-e2e.css
+}
+same_data() { # same_data <いつ>
+    local now
+    now="$(shop_data)" || fail "$1: 店のデータを読めない"
+    if [ "$now" != "$data" ]; then
+        diff <(printf '%s\n' "$data") <(printf '%s\n' "$now") || true
+        fail "$1: 店のデータが変わった・消えた"
+    fi
+    echo "  店のデータはそのまま（$1）"
+}
+has_column() { [ "$(sql "SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'dtb_customer' AND column_name = '$1'" | tr -d '\r')" != 0 ]; }
+
+step "店のデータを置いて、本番構成で起動"
+plugin_version 1.0.0 kit_e2e_memo
+bin/plugin.sh install KitE2e
+now="'2026-01-01 00:00:00'"
+sql "INSERT INTO dtb_customer (id, name01, name02, email, password, secret_key, create_date, update_date, discriminator_type, kit_e2e_memo) VALUES (900001, 'E2E', 'KAIIN', 'e2e@example.com', 'x', 'kit-e2e-key', ${now}, ${now}, 'customer', 'KESANAIDE')" >/dev/null
+sql "INSERT INTO dtb_order (id, customer_id, name01, name02, payment_total, create_date, update_date, discriminator_type) VALUES (900001, 900001, 'E2E', 'CHUMON', 12345, ${now}, ${now}, 'order')" >/dev/null
+docker compose exec -T ec-cube sh -c "mkdir -p \"\$(dirname ${image_path})\" && printf 'kit-e2e-image' > ${image_path} && chown www-data:www-data ${image_path}"
+echo '/* kit-e2e */' > html/user_data/kit-e2e.css
+data="$(shop_data)" || fail "店のデータを読めない"
+case "$data" in *KESANAIDE*12345*) ;; *) fail "会員か注文を置けていない" ;; esac
+# 本番はメールの送り先が要る（publish.sh が確かめる）。送らないので、どこにも届かない宛先にする
+{ grep -v '^MAILER_DSN=' .env; echo 'MAILER_DSN=smtp://127.0.0.1:1'; } > .env.e2e
+cat .env.e2e > .env; rm -f .env.e2e
+bin/publish.sh
+# shellcheck source=../../bin/lib/guard.sh
+. bin/lib/guard.sh
+guard_is_prod_stack || fail "本番構成で動いていない"
+for _ in $(seq 60); do
+    [ "$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q ec-cube)" 2>/dev/null)" = healthy ] && break
+    sleep 3
+done
+pages
+same_data "publish のあと"
+endstep
+
+step "本番の deploy は、確認が無ければ何もしない"
+if bin/deploy.sh --no-pull </dev/null; then fail "確認なしで本番に出た"; fi
+endstep
+
+step "deploy（プラグインの列が増える）"
+plugin_version 1.0.1 kit_e2e_memo kit_e2e_extra
+CONFIRM_DEPLOY="$proj" bin/deploy.sh --no-pull
+has_column kit_e2e_extra || fail "増えた列が DB に無い"
+pages
+same_data "deploy のあと"
+endstep
+
+step "deploy（プラグインの列が消える → 打つ前に止まる）"
+plugin_version 1.0.2 kit_e2e_extra
+rc=0; CONFIRM_DEPLOY="$proj" bin/deploy.sh --no-pull > deploy-drop.log 2>&1 || rc=$?
+cat deploy-drop.log
+[ "$rc" != 0 ] || fail "列が消える反映が止まらなかった"
+# 例外の文は端末の幅で折り返されるので、列の名前と案内の両方で見る
+grep -q 'kit_e2e_memo' deploy-drop.log && grep -q 'DEPLOY_ALLOW_DROP' deploy-drop.log || fail "止まった理由が、列が消えることではない"
+rm -f deploy-drop.log
+same_data "止まったあと"
+code="$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-Proto: https' "$(compose_nginx_url)/")" || code=000
+[ "$code" = 503 ] || fail "止まったのにメンテナンス表示になっていない（${code}）"
+endstep
+
+step "deploy（前の版に戻す → 開く）"
+plugin_version 1.0.1 kit_e2e_memo kit_e2e_extra
+CONFIRM_DEPLOY="$proj" bin/deploy.sh --no-pull
+pages
+same_data "前の版に戻したあと"
+endstep
+
+step "deploy（消えてよいと確かめたときだけ通る）"
+plugin_version 1.0.2 kit_e2e_extra
+if CONFIRM_DEPLOY="$proj" DEPLOY_ALLOW_DROP=chigau bin/deploy.sh --no-pull; then fail "違う名前の DEPLOY_ALLOW_DROP で通った"; fi
+same_data "違う名前で断られたあと"
+CONFIRM_DEPLOY="$proj" DEPLOY_ALLOW_DROP="$proj" bin/deploy.sh --no-pull
+if has_column kit_e2e_memo; then fail "DEPLOY_ALLOW_DROP を付けても列が残っている"; fi
+[ "$(sql "SELECT COUNT(*) FROM dtb_customer WHERE id = 900001" | tr -d '\r')" = 1 ] || fail "会員が消えた"
+[ "$(sql "SELECT COUNT(*) FROM dtb_order WHERE id = 900001 AND payment_total = 12345" | tr -d '\r')" = 1 ] || fail "注文が消えた"
+pages
+endstep
+
+step "本番の reset.sh は止まる"
+if bin/reset.sh </dev/null; then fail "本番構成で reset.sh が通った"; fi
+[ "$(sql "SELECT COUNT(*) FROM dtb_order WHERE id = 900001" | tr -d '\r')" = 1 ] || fail "注文が消えた"
 endstep
 
 echo

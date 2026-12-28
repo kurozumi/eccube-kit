@@ -39,8 +39,9 @@ if [ "${FORCE_PUBLISH:-0}" != "1" ] && [ -f .env ]; then
     if [ "$bad" = "1" ]; then
         echo "[publish] 本番公開を中止しました。.env のシークレットを固有の値にし、MAILER_DSN に実メールサービスを書いてください。"
         echo "          例: MAILER_DSN=smtp://user:pass@smtp.example.com:587（docs/deploy.md「メール送信」）"
-        echo "          （新規環境なら rm .env && bin/init.sh で自動生成されます。"
-        echo "            既定値で DB 初期化済みの場合はデータ再作成が必要: docker compose down -v）"
+        echo "          DB_PASSWORD / DB_ROOT_PASSWORD は、データを残したまま変えられます。"
+        echo "            手順: docs/data-safety.md「DB のパスワードを変える」（ボリュームは消さないでください。注文も会員も消えます）"
+        echo "          ECCUBE_AUTH_MAGIC は、会員や管理者がいる店で変えると、全員がログインできなくなります（docs/security.md）。"
         echo "          それでも起動する場合: FORCE_PUBLISH=1 bin/publish.sh"
         exit 1
     fi

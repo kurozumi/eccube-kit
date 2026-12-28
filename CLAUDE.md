@@ -460,7 +460,7 @@ DoctrineMigrations / config / Plugin）と `html/user_data`（独自 CSS/JS）�
 
 - **キット自体は `kit-e2e.yml` で、系列（4.2・4.3・4.4）× DB（MariaDB・PostgreSQL）の 6 組を通して試す**
   （`.github/scripts/kit-e2e.sh`。init → ページ → `security.sh check` → backup → DB を変えて restore → 同じ系列で upgrade →
-  ページ → doctor）。キットの動きに関わるファイルを変える PR と、build-image が焼き終わるたび（`workflow_run`。毎日の焼き直し・月曜の全部・リリース）に流れ、main で落ちたらラベル `kit-e2e` の Issue が開く。**自動で
+  ページ → doctor → 会員・注文・画像を置いて本番構成で deploy（データが残るか、列が消える更新で止まるか））。キットの動きに関わるファイルを変える PR と、build-image が焼き終わるたび（`workflow_run`。毎日の焼き直し・月曜の全部・リリース）に流れ、main で落ちたらラベル `kit-e2e` の Issue が開く。**自動で
   取り込む（自動マージする）ための土台**で、ここが通らない変更は通さない。手元で流すときは使い捨ての worktree の中で
   （`.env` があると止まる）。最初に流して、`doctor` が管理画面を `/admin/login` と決め打ちし、`init.sh` で作った店（`admin-<乱数>`）の
   全部で「404 ← 異常」を出していたのが見つかった。
