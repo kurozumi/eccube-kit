@@ -111,6 +111,8 @@ DB を戻しても誰もログインできない**（全パスワードのハッ
 ```bash
 bin/backup.sh                       # 先に退避
 new="$(openssl rand -hex 16)"; new_root="$(openssl rand -hex 16)"
+# 途中で画面を閉じても分からなくならないように、DB を変える前に新しい .env を作っておく
+mkdir -p var; ( umask 077; sed -e "s|^DB_PASSWORD=.*|DB_PASSWORD=${new}|" -e "s|^DB_ROOT_PASSWORD=.*|DB_ROOT_PASSWORD=${new_root}|" .env > var/env.new )
 ```
 
 MariaDB / MySQL（既定）:
@@ -136,12 +138,11 @@ EOF
 **エラーが出ていないことを確かめてから**、`.env` を合わせて起動し直します。
 
 ```bash
-cp -p .env .env.bak
-sed -e "s|^DB_PASSWORD=.*|DB_PASSWORD=${new}|" -e "s|^DB_ROOT_PASSWORD=.*|DB_ROOT_PASSWORD=${new_root}|" .env.bak > .env
+cp -p .env .env.bak && cat var/env.new > .env
 bin/publish.sh                      # 本番。開発なら docker compose up -d
 ```
 
-開くことを確かめたら `.env.bak` を消し、新しい `.env` の控えを取ります。
+開くことを確かめたら `.env.bak` と `var/env.new` を消し、新しい `.env` の控えを取ります。
 
 ---
 
