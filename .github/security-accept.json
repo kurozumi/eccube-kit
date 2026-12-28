@@ -51,10 +51,14 @@
         "CVE-2026-56862",
         "CVE-2026-78667",
         "CVE-2026-78669",
-        "CVE-2026-97031"
+        "CVE-2026-97031",
+        "CVE-2026-97044",
+        "CVE-2026-97048",
+        "CVE-2026-97049",
+        "CVE-2026-97053"
       ],
       "reason": "起動のときに root から DB のユーザーへ落とす gosu（usr/local/bin/gosu）を作った Go が古い。gosu は起動時に一度だけ動き、外からの通信を受けない。上流のイメージの作り直しを待つ（最新のタグでも直っていない）",
-      "review_by": "2026-12-21"
+      "review_by": "2027-01-31"
     },
     {
       "image": "postgres",
@@ -85,10 +89,14 @@
         "CVE-2026-56862",
         "CVE-2026-78667",
         "CVE-2026-78669",
-        "CVE-2026-97031"
+        "CVE-2026-97031",
+        "CVE-2026-97044",
+        "CVE-2026-97048",
+        "CVE-2026-97049",
+        "CVE-2026-97053"
       ],
       "reason": "起動のときに root から DB のユーザーへ落とす gosu（usr/local/bin/gosu）を作った Go が古い。gosu は起動時に一度だけ動き、外からの通信を受けない。上流のイメージの作り直しを待つ（最新のタグでも直っていない）",
-      "review_by": "2026-12-21"
+      "review_by": "2027-01-31"
     },
     {
       "image": "caddy",
@@ -96,35 +104,195 @@
       "ids": [
         "CVE-2026-78661"
       ],
-      "reason": "golang.org/x/net/html の、細工した HTML を食わせると遅くなる不具合（DoS）。お客さんから届く HTML を読み解く使い方はしていない。外に面した本体なので見直しは短く。上流の次の版を待つ（最新の版でも直っていない）",
-      "review_by": "2026-12-21"
+      "reason": "golang.org/x/net/html の、細工した HTML を食わせると遅くなる不具合（DoS）。お客さんから届く HTML を読み解く使い方はしていない。外に面した本体なので見直しは短く。上流の次の版を待つ（最新の版でも直っていない）。同じパッケージの CVE-2026-97044 は外から届くので、ここに入れない",
+      "review_by": "2027-01-11"
     },
     {
-      "image": "cloudflare/cloudflared",
-      "package": "libzstd1",
+      "image": "caddy",
+      "package": "stdlib",
       "ids": [
-        "CVE-2026-124851"
+        "CVE-2026-97048",
+        "CVE-2026-97049",
+        "CVE-2026-97050",
+        "CVE-2026-97053"
       ],
-      "reason": "土台（distroless の Debian 13）に入っているだけで、cloudflared は静的リンクの 1 本（動的セクションが無い）なので読み込まない。修正版（1.5.7+dfsg-1+deb13u1）は Debian に出ていて、上流のイメージの作り直しを待つ（2026.11.2 でも 1.5.7+dfsg-1）",
-      "review_by": "2026-12-21"
+      "reason": "Caddy 2.11.9 のソースと同梱の Caddyfile で確かめた。97048 / 97049: お客さんから届くフォームを Caddy は読み解かない（PHP へ渡すだけ。Content-Type を読むのは PHP の応答のほう）。97050: JSON を読むのは設定・管理 API・証明書の発行元の応答で、お客さんの要求ではない。97053: HTTPS プロキシを経由する設定にしていない。CVE-2026-97044（TLS の SNI の変換）は外から届くので、ここに入れない。Go 1.27.5 以上で作った次の版を待つ",
+      "review_by": "2027-01-11"
+    },
+    {
+      "image": "caddy",
+      "package": "github.com/klauspost/compress",
+      "ids": [
+        "CVE-2026-116591"
+      ],
+      "reason": "zstd を展開する側の不具合。Caddy が使うのは圧縮する側（encode zstd）だけ。上流の次の版を待つ",
+      "review_by": "2027-01-11"
+    },
+    {
+      "image": "caddy",
+      "package": "busybox",
+      "ids": [
+        "CVE-2026-124747",
+        "CVE-2026-140044",
+        "CVE-2026-38754"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-11"
+    },
+    {
+      "image": "caddy",
+      "package": "busybox-binsh",
+      "ids": [
+        "CVE-2026-124747",
+        "CVE-2026-140044",
+        "CVE-2026-38754"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-11"
+    },
+    {
+      "image": "caddy",
+      "package": "ssl_client",
+      "ids": [
+        "CVE-2026-124747",
+        "CVE-2026-140044",
+        "CVE-2026-38754"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-11"
     },
     {
       "image": "nginx",
-      "package": "libxml2",
+      "package": "busybox",
       "ids": [
-        "CVE-2026-86144"
+        "CVE-2026-124747",
+        "CVE-2026-140044",
+        "CVE-2026-38754"
       ],
-      "reason": "libxml2 を使うのは xslt と njs のモジュールだけで、docker/nginx の設定はどちらも load_module していない（本体の nginx は使わない）。修正版（2.13.9-r3）は Alpine に出ていて、上流のイメージの作り直しを待つ（2026-11-23 の最新のタグでも r2）。作り直されれば deploy の pull で入る",
-      "review_by": "2026-12-07"
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
+    },
+    {
+      "image": "nginx",
+      "package": "busybox-binsh",
+      "ids": [
+        "CVE-2026-124747",
+        "CVE-2026-140044",
+        "CVE-2026-38754"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
+    },
+    {
+      "image": "nginx",
+      "package": "ssl_client",
+      "ids": [
+        "CVE-2026-124747",
+        "CVE-2026-140044",
+        "CVE-2026-38754"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
+    },
+    {
+      "image": "redis",
+      "package": "busybox",
+      "ids": [
+        "CVE-2026-124747",
+        "CVE-2026-140044",
+        "CVE-2026-38754"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
+    },
+    {
+      "image": "redis",
+      "package": "busybox-binsh",
+      "ids": [
+        "CVE-2026-124747",
+        "CVE-2026-140044",
+        "CVE-2026-38754"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
+    },
+    {
+      "image": "redis",
+      "package": "ssl_client",
+      "ids": [
+        "CVE-2026-124747",
+        "CVE-2026-140044",
+        "CVE-2026-38754"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
     },
     {
       "image": "postgres",
-      "package": "libxml2",
+      "package": "busybox",
       "ids": [
-        "CVE-2026-86144"
+        "CVE-2026-124747"
       ],
-      "reason": "postgres 本体が XML 型・xpath のために使うが、EC-CUBE は XML を DB で解釈しない。DB は backend ネットワークにだけあり外から届かない。修正版（2.13.9-r3）は Alpine に出ていて、上流のイメージの作り直しを待つ（2026-11-23 の最新のタグでも r2）。作り直されれば deploy の pull で入る",
-      "review_by": "2026-12-07"
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
+    },
+    {
+      "image": "postgres",
+      "package": "busybox-binsh",
+      "ids": [
+        "CVE-2026-124747"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
+    },
+    {
+      "image": "postgres",
+      "package": "ssl_client",
+      "ids": [
+        "CVE-2026-124747"
+      ],
+      "reason": "busybox の wget（FTP の再開）・httpd・シェルの不具合。どれも動かしておらず、シェルに外からの入力は渡らない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
+    },
+    {
+      "image": "caddy",
+      "package": "libcrypto3",
+      "ids": [
+        "CVE-2026-107494",
+        "CVE-2026-124709"
+      ],
+      "reason": "OpenSSL の QUIC の不具合。Caddy は Go の TLS と QUIC を使い、OpenSSL を使わない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-11"
+    },
+    {
+      "image": "caddy",
+      "package": "libssl3",
+      "ids": [
+        "CVE-2026-107494",
+        "CVE-2026-124709"
+      ],
+      "reason": "OpenSSL の QUIC の不具合。Caddy は Go の TLS と QUIC を使い、OpenSSL を使わない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-11"
+    },
+    {
+      "image": "redis",
+      "package": "libcrypto3",
+      "ids": [
+        "CVE-2026-107494",
+        "CVE-2026-124709"
+      ],
+      "reason": "OpenSSL の QUIC の不具合。Redis は QUIC を使わず、TLS も開いていない。backend ネットワークにだけあり外から届かない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
+    },
+    {
+      "image": "redis",
+      "package": "libssl3",
+      "ids": [
+        "CVE-2026-107494",
+        "CVE-2026-124709"
+      ],
+      "reason": "OpenSSL の QUIC の不具合。Redis は QUIC を使わず、TLS も開いていない。backend ネットワークにだけあり外から届かない。上流のイメージの作り直しを待つ",
+      "review_by": "2027-01-31"
     }
   ]
 }
