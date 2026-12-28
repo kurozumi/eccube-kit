@@ -5,6 +5,37 @@
 各社 VPS でも AWS でも**同じ手順**でインストールから公開までできる。
 `git clone && bin/init.sh` で開発環境が立ち上がり、そのまま `bin/publish.sh` で公開できる。
 
+## インストール方法
+
+用意するもの: Docker（Mac / Windows は Docker Desktop）、git、ターミナル。**Windows は WSL2（Ubuntu）の中で**打つ。
+詳しくは「[必要環境](#必要環境)」。
+
+**1. 最新のリリースを取り出す**（`myshop` は好きな名前でよい）
+
+```bash
+curl -fsSL https://github.com/kurozumi/eccube-kit/releases/latest/download/eccube-docker.tar.gz | tar -xz
+mv eccube-docker-* myshop && cd myshop
+```
+
+**2. 起動する**（配布イメージを引くので、ビルドは要らない）
+
+```bash
+bin/init.sh --image=ghcr.io/kurozumi/eccube-kit/ec-cube:4.3-php8.3
+```
+
+途中で管理者のパスワードを聞かれる（空のまま Enter なら自動で作り、最後に一度だけ表示する）。終わると、お店と
+管理画面の URL が表示される。EC-CUBE と PHP の版は、タグの `4.3` と `php8.3` で選ぶ。
+
+**3. 自分のリポジトリとして始める**（店のコードを GitHub に置くなら。**必ず非公開で**）
+
+```bash
+git init -b main && git add -A && git commit -m "eccube-kit から開始"
+gh repo create myshop --private --source=. --push
+```
+
+店を作るときは、このリポジトリを `git clone` や fork で使わない（理由と細かい選び方は [導入手順](docs/install.md)）。
+サーバーでの公開は [はじめての人のための手引き](docs/handbook.md) の「サーバーを整えて公開する」へ。
+
 ## 設計方針
 
 - **EC-CUBE 本体はイメージにベイクする**（`docker/php/Dockerfile` の `composer create-project`）。
