@@ -373,15 +373,22 @@ class RenameSafeSchemaService extends SchemaService
     {
         $risky = [];
         foreach ($sqls as $sql) {
-            // 文字列（COMMENT / DEFAULT の値）の中の言葉は数えない。引用符は '' と重ねて書かれる
-            $scan = (string) preg_replace("/'(?:[^']|'')*'/", "''", $sql);
+            // 引用符の中を先に片付ける（中の言葉や記号を SQL と取り違えないため）。引用符は 2 つ重ねて書かれる。
+            //   '…'（COMMENT / DEFAULT の値）→ 空にする
+            //   `…` / "…"（名前）→ q_<16 進> に置き換える（index のような予約語の列や、記号の入った名前も 1 語になる）
+            $scan = (string) preg_replace_callback(
+                '/\'(?:[^\']|\'\')*\'|`(?:[^`]|``)*`|"(?:[^"]|"")*"/',
+                static fn (array $q): string => "'" === $q[0][0] ? "''" : 'q_'.bin2hex(str_replace($q[0][0].$q[0][0], $q[0][0], substr($q[0], 1, -1))),
+                $sql
+            );
+            $name = static fn (string $w): string => strtolower(str_starts_with($w, 'q_') && ctype_xdigit(substr($w, 2)) && 0 === strlen($w) % 2 ? (string) hex2bin(substr($w, 2)) : $w);
             $rest = (string) preg_replace('/\bDROP\s+(INDEX|FOREIGN\s+KEY|PRIMARY\s+KEY|CONSTRAINT|DEFAULT|NOT\s+NULL)\b/i', '', $scan);
             // PostgreSQL の ALTER 列 DROP IDENTITY / EXPRESSION だけを外す（MySQL では identity という名前の列の削除でもありうる）
-            $rest = (string) preg_replace('/\bALTER\s+(?:COLUMN\s+)?["`]?\w+["`]?\s+DROP\s+(IDENTITY|EXPRESSION)\b/i', '', $rest);
+            $rest = (string) preg_replace('/\bALTER\s+(?:COLUMN\s+)?\w+\s+DROP\s+(IDENTITY|EXPRESSION)\b/i', '', $rest);
             $hit = (bool) preg_match('/\bDROP\b/i', $rest);
-            if (preg_match_all('/\bCHANGE\s+(?:COLUMN\s+)?[`"]?(\w+)[`"]?\s+[`"]?(\w+)[`"]?/i', $scan, $m, PREG_SET_ORDER)) {
+            if (preg_match_all('/\bCHANGE\s+(?:COLUMN\s+)?(\w+)\s+(\w+)/i', $scan, $m, PREG_SET_ORDER)) {
                 foreach ($m as $c) {
-                    $hit = $hit || strtolower($c[1]) !== strtolower($c[2]);
+                    $hit = $hit || $name($c[1]) !== $name($c[2]);
                 }
             }
             if (!preg_match('/\bRENAME\s+INDEX\b|^\s*ALTER\s+INDEX\b/i', $scan)) {

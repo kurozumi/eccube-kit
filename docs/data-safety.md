@@ -118,6 +118,7 @@ mkdir -p var; ( umask 077; sed -e "s|^DB_PASSWORD=.*|DB_PASSWORD=${new}|" -e "s|
 MariaDB / MySQL（既定）:
 
 ```bash
+new="$(sed -n 's/^DB_PASSWORD=//p' var/env.new)"; new_root="$(sed -n 's/^DB_ROOT_PASSWORD=//p' var/env.new)"
 docker compose exec -T -e NEW="$new" -e NEW_ROOT="$new_root" db sh -s <<'EOF'
 MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot <<SQL
 ALTER USER '$MYSQL_USER'@'%' IDENTIFIED BY '$NEW';
@@ -130,6 +131,7 @@ EOF
 PostgreSQL（`DB_ROOT_PASSWORD` は使っていないので、`.env` の値だけ変わります）:
 
 ```bash
+new="$(sed -n 's/^DB_PASSWORD=//p' var/env.new)"; new_root="$(sed -n 's/^DB_ROOT_PASSWORD=//p' var/env.new)"
 docker compose exec -T -e NEW="$new" db sh -s <<'EOF'
 psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "ALTER USER \"$POSTGRES_USER\" PASSWORD '$NEW'"
 EOF
