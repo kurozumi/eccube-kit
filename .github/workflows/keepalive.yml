@@ -1,0 +1,62 @@
+# 定期実行が「60 日動きが無い」で止まらないようにする。
+#
+# GitHub は、公開リポジトリに 60 日動きが無いと schedule のワークフローを自動で無効にする。止まると、
+# 配布イメージの焼き直し（PHP / Debian のパッチ）も見張りも、黙って届かなくなる。
+#
+# 週 1 回、schedule を持つワークフロー（これ自身も含む）を API で「有効にする」。有効なものに打っても害は無い。
+# **日数がこれで数え直しになることは、GitHub の公式文書には書かれていない**（keepalive 系の定番のやり方）。
+# 確実なのはコミットだが、main へ機械が直接 push することになるので採らない。
+# 止まっていたら（disabled_inactivity）、ここで有効に戻り、ログに警告が出る。
+#
+# **人が画面で止めたもの（disabled_manually）は戻さない。**
+# 対象はファイルの `cron:` から拾う。schedule のワークフローを足しても、ここは直さなくてよい。
+name: keepalive
+
+on:
+  schedule:
+    - cron: "0 21 * * 0"   # 毎週月曜 06:00 JST
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/keepalive.yml"
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write   # ワークフローを有効にする
+
+jobs:
+  keepalive:
+    # fork からの PR はトークンが読み取り専用なので動かさない
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 定期実行を有効にし直す
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rc=0
+          # 1 つ失敗しても残りは続ける。失敗があれば最後に落として知らせる
+          for f in $(grep -lE '^[[:space:]]*- cron:' .github/workflows/*.yml); do
+            wf="$(basename "$f")"
+            api="repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}"
+            if ! state="$(gh api "$api" --jq .state)"; then
+              echo "::error::${wf}: 状態を読めませんでした"; rc=1; continue
+            fi
+            case "$state" in
+              disabled_manually) echo "${wf}: 人が止めているので触りません"; continue ;;
+              active) ;;
+              *) echo "::warning::${wf}: 止まっていました（${state}）。有効に戻します" ;;
+            esac
+            if gh api -X PUT "${api}/enable" --silent; then
+              echo "${wf}: 有効にしました（前の状態: ${state}）"
+            else
+              echo "::error::${wf}: 有効にできませんでした"; rc=1
+            fi
+          done
+          exit "$rc"
