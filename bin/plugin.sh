@@ -67,6 +67,18 @@ echo $row === false ? 'missing' : (in_array($row['enabled'], [true, 1, '1', 't']
 PHP
 }
 
+# まだ入っていなければインストールする。
+# **本体の --if-not-exists は使わない。** 4.3 からのもので、4.2 では「option does not exist」で落ちる
+install_plugin() {
+    local state
+    state="$(plugin_state "$1")" || die "DB を読めないので、${1} が入っているか確かめられません。"
+    if [ "$state" = missing ]; then
+        ec eccube:plugin:install --code="$1"
+    else
+        echo "[plugin] ${1} はインストール済みです"
+    fi
+}
+
 # テスト環境のキャッシュも明示的に消す。
 #
 # なぜ: ここでの bin/console はコンテナの APP_ENV（既定は prod）で動く。本体の
@@ -432,7 +444,7 @@ case "$cmd" in
     mv "$tmp" "$dest"
     echo "[plugin] 配置: ${dest} （code=${code}）"
     prepare_plugin_command
-    ec eccube:plugin:install --code="$code" --if-not-exists
+    install_plugin "$code"
     ec eccube:plugin:enable  --code="$code"
     schema_update "$code"
     settle
@@ -443,7 +455,7 @@ case "$cmd" in
     code="${1:?Code を指定してください}"
     [ -d "app/Plugin/$code" ] || die "app/Plugin/$code がありません"
     prepare_plugin_command
-    ec eccube:plugin:install --code="$code" --if-not-exists
+    install_plugin "$code"
     ec eccube:plugin:enable  --code="$code"
     schema_update "$code"
     settle
