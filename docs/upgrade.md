@@ -337,6 +337,8 @@ bin/plugin.sh sync
 ```bash
 # 1. メンテナンス表示にする。deploy: で始めると、bin/deploy.sh がこの表示を引き継ぎ、終わったら外す
 docker compose exec -T ec-cube sh -c "printf 'deploy:%s' '$(openssl rand -hex 16)' > /var/www/html/.maintenance"
+#    表示の前に受け付けた注文などが終わるのを待つ（最大 30 秒）。「OK」が出なければ、もう一度打つ。出るまで 2 に進まない
+bash -c '. bin/lib/maint.sh; maint_drain docker compose' && echo OK
 # 2. 古いほうを控えて、差し替える
 mkdir -p var/plugin-old && mv app/Plugin/Coupon44 "var/plugin-old/Coupon44-$(date +%Y%m%d-%H%M%S)"
 tar -xzf var/plugins-new.tar.gz -C app/Plugin
@@ -344,7 +346,17 @@ tar -xzf var/plugins-new.tar.gz -C app/Plugin
 bin/deploy.sh
 ```
 
-途中で止まったら表示は出たまま。やめるなら、控えたフォルダを `app/Plugin/Coupon44` に戻して、もう一度 `bin/deploy.sh`。
+途中で止まったら表示は出たまま。原因を直せるなら、直してもう一度 `bin/deploy.sh`。**やめるなら、DB とフォルダの両方を戻す**
+（DB の更新まで進んでから止まることがあり、フォルダだけ戻すと古いプラグインが新しい DB で動く）:
+
+```bash
+bin/restore.sh backups/<日時>-before-deploy    # 差し替えたあと最初に取られた退避（止まったときの案内に出る）
+# 退避には差し替えた新しいほうが入っているので、フォルダは DB のあとに戻す
+rm -rf app/Plugin/Coupon44 && cp -R var/plugin-old/Coupon44-<日時> app/Plugin/Coupon44
+bin/deploy.sh
+```
+
+退避を取る前に止まったとき（確認で断った・退避に失敗した）は DB は変わっていないので、フォルダだけ戻して `bin/deploy.sh`。
 
 - **上げたあとのお店の管理画面で、ストアの「アップデート」を押さない。** `bin/upgrade.sh` は本体を作り直すので、composer は
   そのプラグインを入れた覚えが無い。更新は途中で失敗し（管理画面は先にプラグインを無効にするので、無効のまま残りうる）、
@@ -352,7 +364,9 @@ bin/deploy.sh
 - 窓口の環境は `bin/upgrade.sh` で上げない。次の系列へ上げるときは、新しい版でもう 1 つ作る
 - `app/Plugin/<コード>/composer.json` の `require` に `ec-cube/plugin-installer` 以外のライブラリがあれば、お店の
   `app/Customize/composer.extra.json` にも書く（ライブラリは `app/Plugin` の外に入るので、写しただけでは届かない）。
-  - `bin/upgrade.sh` で上げるときは、打つ前に書いておけば入る
+  - `bin/upgrade.sh` で上げるときは、打つ前に書いておけば、**新しい本体に無いもの**が入る。本体が同じライブラリを持っていれば
+    本体の版のままで、知らせも出ない。検証の環境で、書いたものを 1 つずつ下の `composer show` で見て、制約に合わなければ
+    本番へ進まない（本体の版に合うプラグインかを作者に確かめる）
   - **上げずにプラグインだけ更新するときは、書いただけでは入らない。** コンテナの起動時に、`vendor` に無いものだけを入れるため、
     **もう入っているライブラリは、書いた版を変えても古いまま**で、知らせも出ない。本番なら上の 1 と 2 の間で、自分で入れて版を確かめる:
 
@@ -441,7 +455,7 @@ matrix:
 最後の行が要注意。オーナーズストア経由のインストールは `composer require ec-cube/<code>`
 を実行するため、composer の管理状態が `eccube_app` ボリュームに載る。**依存パッケージを
 持つストア製プラグインは、そのライブラリを `app/Customize/composer.extra.json` に書いておく**こと
-（`upgrade.sh` のあとの起動で入る。版を変えるときは、上の「ストアのプラグインを受け取る環境」）。プラグイン本体のファイルと DB のデータは残っている。上げたあとのお店の管理画面から
+（`upgrade.sh` のあとの起動で、新しい本体に無いものが入る。版の確かめ方と変え方は、上の「ストアのプラグインを受け取る環境」）。プラグイン本体のファイルと DB のデータは残っている。上げたあとのお店の管理画面から
 入れ直したり更新したりしない（上の「[ストアのプラグインを受け取る環境](#ストアのプラグインを受け取る環境)」）。
 
 ## bin/upgrade.sh の動き
