@@ -292,6 +292,55 @@ bin/plugin.sh sync
   検証の環境で見てから本番へ
 - コードが同じまま版だけ上がるものには要らない（`app/Plugin/<コード>` を差し替えて上げ、`bin/plugin.sh sync`）
 - 複数ホストでは、全部のホストに同じ `--replace` を付ける（DB を書き換えるのは init 役だけ）
+- オーナーズストアから入れるものは、下の「[ストアのプラグインを受け取る環境](#ストアのプラグインを受け取る環境)」で受け取って、1 の場所へ写す
+
+### ストアのプラグインを受け取る環境
+
+オーナーズストアのプラグインは管理画面からインストールするが、**上げる途中の店には直接入れられない。** 4.3 の店の管理画面は
+4.3 用のストアにつながり、本番は `app/Plugin` が読み取り専用で、新旧を同じ店に並べると画面が落ちる。
+**お店とは別に、上げた先の版の空の環境を 1 つ作り、そこをストアの窓口にする。** お客さんのデータは入れない。
+
+```bash
+# 1. 空の環境を作る（お店のキットの隣に。空いているポートは init.sh が選ぶ）
+git clone https://github.com/kurozumi/eccube-kit.git myshop-store && cd myshop-store
+bin/init.sh --image=ghcr.io/kurozumi/eccube-kit/ec-cube:4.4
+
+# 2. 管理画面で認証キーを設定し、オーナーズストアから、買ったプラグインをインストールする（有効にしなくてよい）
+
+# 3. お店のキットへ写して、上げる（まず検証の環境で。通ったら本番で同じことをする）
+cd ../myshop && mkdir -p var/plugin-new
+cp -R ../myshop-store/app/Plugin/Coupon44 var/plugin-new/
+bin/upgrade.sh ~4.4.0 --replace=Coupon42:Coupon44
+bin/plugin.sh sync
+```
+
+本番のサーバーへは、固めて送る:
+
+```bash
+tar -C ../myshop-store/app/Plugin -czf plugins-new.tar.gz Coupon44    # 手元で
+scp plugins-new.tar.gz <本番>:<キット>/var/
+mkdir -p var/plugin-new && tar -xzf var/plugins-new.tar.gz -C var/plugin-new    # 本番のキットで
+```
+
+**あとからのアップデートも、窓口の環境の管理画面で受け取って写す。** お店の側では:
+
+```bash
+rm -rf app/Plugin/Coupon44 && cp -R ../myshop-store/app/Plugin/Coupon44 app/Plugin/
+bin/plugin.sh sync            # 手元・検証の環境。本番は同じファイルを置いてから bin/deploy.sh
+```
+
+- **上げたあとのお店の管理画面で、ストアの「アップデート」を押さない。** `bin/upgrade.sh` は本体を作り直すので、composer は
+  そのプラグインを入れた覚えが無い。更新は途中で失敗し（管理画面は先にプラグインを無効にするので、無効のまま残りうる）、
+  通ってしまうと `dtb_plugin` に同じプラグインの行が 2 つできる（2026-12-29 に模擬ストアで再現）
+- 窓口の環境は `bin/upgrade.sh` で上げない。次の系列へ上げるときは、新しい版でもう 1 つ作る
+- `app/Plugin/<コード>/composer.json` の `require` に `ec-cube/plugin-installer` 以外のライブラリがあれば、お店の
+  `app/Customize/composer.extra.json` にも書く（ライブラリは `app/Plugin` の外に入るので、写しただけでは届かない）
+- 1 つの認証キーを窓口の環境でも使ってよいか、買ったプラグインを店の本番と検証の両方に置いてよいかは、ストアと作者の決まりを
+  確かめる
+
+> 公式プラグイン 6 本と EC-CUBE の[模擬ストア](https://doc4.ec-cube.net/plugin_mock_package_api)で、4.3 → 4.4（alpha）の
+> 受け取り・買い換え・アップデートを通した。**本物のストアでは試していない。** 4.4 の alpha はストアの接続先がまだ 4.3 用なので、
+> 正式版が出てから、窓口の環境で目当てのプラグインが出るかを先に見る。
 
 ## マイナーバージョンが出たときの段取り
 
@@ -363,8 +412,9 @@ matrix:
 
 最後の行が要注意。オーナーズストア経由のインストールは `composer require ec-cube/<code>`
 を実行するため、composer の管理状態が `eccube_app` ボリュームに載る。**依存パッケージを
-持つストア製プラグインは、バージョンアップ後に管理画面から入れ直す**こと。プラグイン本体
-のファイルと DB のデータは残っているので、再インストールで元に戻る。
+持つストア製プラグインは、そのライブラリを `app/Customize/composer.extra.json` に書いておく**こと
+（起動時に入れ直す）。プラグイン本体のファイルと DB のデータは残っている。上げたあとのお店の管理画面から
+入れ直したり更新したりしない（上の「[ストアのプラグインを受け取る環境](#ストアのプラグインを受け取る環境)」）。
 
 ## bin/upgrade.sh の動き
 
