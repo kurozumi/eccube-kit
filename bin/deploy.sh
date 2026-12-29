@@ -143,6 +143,14 @@ if [ -n "$remote" ]; then
         last="${sent%%$'\n'*}"
         log "出るもの（${host}:${path}、${target}）:"
         deploy_preview "$last" "$sha"
+        # 前に出した版にはあって、いまは無いもの。送るだけでは向こうに残るので、一覧を渡して外してもらう
+        removed="$(mktemp)"; trap 'rm -f "$removed"' EXIT
+        # shellcheck disable=SC2046  # sent は 1 行 1 つの sha
+        deploy_removed_list $(printf '%s\n' "$sent" | sed '/^$/d') > "$removed"
+        if [ -s "$removed" ]; then
+            log "無くなったファイル（向こうで、退避のあとに外します。サーバーで直されているものは残します）:"
+            tr '\0' '\n' < "$removed" | cut -f2- | LC_ALL=C sort -u | awk 'NR <= 20 { print "    " $0 } END { if (NR > 20) print "    … ほか " NR - 20 " 件" }'
+        fi
         # **サーバーの管理画面が直したファイルを、手元の古い版で上書きしない。** サーバーに git が無いので、
         # backup.sh の「コミットされていない変更」の知らせは出ない。前回出した版と比べて、ここで見る
         log "サーバーの管理画面で直したファイルがないか見ます（app/template・html/user_data）..."
@@ -205,6 +213,12 @@ if [ -n "$remote" ]; then
             || die "送れませんでした。何も反映していません（向こうはまだ古いままです）"
         git ls-files -z | rsync -az --from0 --files-from=- --link-dest=../../.. ./ "${host}:${path}/var/deploy-incoming/${stamp}/" \
             || die "送れませんでした。お店のファイルはまだ入れ替えていません（向こうはまだ古いままです）"
+        # 一覧は置き場の隣に置く（中に置くと、お店のフォルダへ一緒に写る）
+        if [ -s "$removed" ]; then
+            ssh "$host" "cat > '${path}/var/deploy-incoming/${stamp}.removed'" < "$removed" \
+                || die "送れませんでした。お店のファイルはまだ入れ替えていません（向こうはまだ古いままです）"
+        fi
+        rm -f "$removed"; trap - EXIT
         args="$args --no-pull --sha=${sha} --by=$(deploy_whoami) --incoming=var/deploy-incoming/${stamp}"
         [ -n "$sent_note" ] && args="$args --note=${sent_note# }"
     elif [ "$do_pull" = 0 ]; then
@@ -442,10 +456,12 @@ if [ -n "$incoming" ]; then
     log "送ったファイルを入れ替えます（上書きする前のものは ${prev_dir}/）..."
     command -v rsync >/dev/null 2>&1 || die "サーバーに rsync がありません"
     rsync -a --backup --backup-dir="$PWD/${prev_dir}" "${incoming}/" ./
-    rm -rf "$incoming"
+    # 新しい版で無くなったものを外す（手元の deploy.sh が挙げた一覧）
+    [ ! -f "${incoming}.removed" ] || deploy_remove_listed "${incoming}.removed" "$prev_dir"
+    rm -rf "$incoming" "${incoming}.removed"
 fi
 # 前の deploy が途中で止めて残した置き場は、もう使わない
-find var/deploy-incoming -mindepth 1 -maxdepth 1 -type d -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+find var/deploy-incoming -mindepth 1 -maxdepth 1 \( -type d -o -name '*.removed' \) -mmin +60 -exec rm -rf {} + 2>/dev/null || true
 
 # ── 3. pull ──
 before="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
