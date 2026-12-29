@@ -307,39 +307,67 @@ bin/init.sh --image=ghcr.io/kurozumi/eccube-kit/ec-cube:4.4
 
 # 2. 管理画面で認証キーを設定し、オーナーズストアから、買ったプラグインをインストールする（有効にしなくてよい）
 
-# 3. お店のキットへ写して、上げる（まず検証の環境で。通ったら本番で同じことをする）
-cd ../myshop && mkdir -p var/plugin-new
+# 3. 検証の環境のキットへ写して、上げる（rm は、前に写したものが残っていると中に入れ子になるため）
+cd ../myshop && mkdir -p var/plugin-new && rm -rf var/plugin-new/Coupon44
 cp -R ../myshop-store/app/Plugin/Coupon44 var/plugin-new/
 bin/upgrade.sh ~4.4.0 --replace=Coupon42:Coupon44
 bin/plugin.sh sync
 ```
 
-本番のサーバーへは、固めて送る:
+検証で注文まで通ったら、本番へ。サーバーへは固めて送る:
 
 ```bash
 tar -C ../myshop-store/app/Plugin -czf plugins-new.tar.gz Coupon44    # 手元で
 scp plugins-new.tar.gz <本番>:<キット>/var/
-mkdir -p var/plugin-new && tar -xzf var/plugins-new.tar.gz -C var/plugin-new    # 本番のキットで
+# ここから本番のキットで
+mkdir -p var/plugin-new && rm -rf var/plugin-new/Coupon44 && tar -xzf var/plugins-new.tar.gz -C var/plugin-new
+bin/upgrade.sh ~4.4.0 --prod --rehearsed --replace=Coupon42:Coupon44
+bin/plugin.sh sync
 ```
 
-**あとからのアップデートも、窓口の環境の管理画面で受け取って写す。** お店の側では:
+**あとからのアップデートも、窓口の環境の管理画面で受け取って写す。** まず手元・検証の環境で:
 
 ```bash
 rm -rf app/Plugin/Coupon44 && cp -R ../myshop-store/app/Plugin/Coupon44 app/Plugin/
-bin/plugin.sh sync            # 手元・検証の環境。本番は同じファイルを置いてから bin/deploy.sh
+bin/plugin.sh sync
 ```
+
+本番では、**先にメンテナンス表示にしてから**差し替える（表示の前に置くと、新しいプラグインが古い DB のまま動く）。上と同じように固めて送ってから:
+
+```bash
+# 1. メンテナンス表示にする。deploy: で始めると、bin/deploy.sh がこの表示を引き継ぎ、終わったら外す
+docker compose exec -T ec-cube sh -c "printf 'deploy:%s' '$(openssl rand -hex 16)' > /var/www/html/.maintenance"
+# 2. 古いほうを控えて、差し替える
+mkdir -p var/plugin-old && mv app/Plugin/Coupon44 "var/plugin-old/Coupon44-$(date +%Y%m%d-%H%M%S)"
+tar -xzf var/plugins-new.tar.gz -C app/Plugin
+# 3. 退避 → DB の更新 → 確認 → 表示を外す
+bin/deploy.sh
+```
+
+途中で止まったら表示は出たまま。やめるなら、控えたフォルダを `app/Plugin/Coupon44` に戻して、もう一度 `bin/deploy.sh`。
 
 - **上げたあとのお店の管理画面で、ストアの「アップデート」を押さない。** `bin/upgrade.sh` は本体を作り直すので、composer は
   そのプラグインを入れた覚えが無い。更新は途中で失敗し（管理画面は先にプラグインを無効にするので、無効のまま残りうる）、
   通ってしまうと `dtb_plugin` に同じプラグインの行が 2 つできる（2026-12-29 に模擬ストアで再現）
 - 窓口の環境は `bin/upgrade.sh` で上げない。次の系列へ上げるときは、新しい版でもう 1 つ作る
 - `app/Plugin/<コード>/composer.json` の `require` に `ec-cube/plugin-installer` 以外のライブラリがあれば、お店の
-  `app/Customize/composer.extra.json` にも書く（ライブラリは `app/Plugin` の外に入るので、写しただけでは届かない）
+  `app/Customize/composer.extra.json` にも書く（ライブラリは `app/Plugin` の外に入るので、写しただけでは届かない）。
+  - `bin/upgrade.sh` で上げるときは、打つ前に書いておけば入る
+  - **上げずにプラグインだけ更新するときは、書いただけでは入らない。** コンテナの起動時に、`vendor` に無いものだけを入れるため、
+    **もう入っているライブラリは、書いた版を変えても古いまま**で、知らせも出ない。本番なら上の 1 と 2 の間で、自分で入れて版を確かめる:
+
+    ```bash
+    docker compose exec -T -u www-data ec-cube composer require --no-interaction --no-scripts --no-plugins "league/csv:^9.8"
+    docker compose exec -T -u www-data ec-cube composer show league/csv | grep versions    # 書いた制約に合う版か
+    ```
+
+    `could not be resolved` と出たら入っていない（元の版のまま）。本体が求める PHP や部品の版と合わないので、差し替えに進まない。
 - 1 つの認証キーを窓口の環境でも使ってよいか、買ったプラグインを店の本番と検証の両方に置いてよいかは、ストアと作者の決まりを
   確かめる
 
 > 公式プラグイン 6 本と EC-CUBE の[模擬ストア](https://doc4.ec-cube.net/plugin_mock_package_api)で、4.3 → 4.4（alpha）の
-> 受け取り・買い換え・アップデートを通した。**本物のストアでは試していない。** 4.4 の alpha はストアの接続先がまだ 4.3 用なので、
+> 受け取り・買い換え・アップデートを通した。本番での差し替え（表示 → 差し替え → `bin/deploy.sh`）は、試験用のプラグインと
+> 4.3 / MariaDB の本番構成で通した。**本物のストアでは試していない。** 4.4 の alpha はストアの接続先がまだ 4.3 用なので、
 > 正式版が出てから、窓口の環境で目当てのプラグインが出るかを先に見る。
 
 ## マイナーバージョンが出たときの段取り
@@ -413,7 +441,7 @@ matrix:
 最後の行が要注意。オーナーズストア経由のインストールは `composer require ec-cube/<code>`
 を実行するため、composer の管理状態が `eccube_app` ボリュームに載る。**依存パッケージを
 持つストア製プラグインは、そのライブラリを `app/Customize/composer.extra.json` に書いておく**こと
-（起動時に入れ直す）。プラグイン本体のファイルと DB のデータは残っている。上げたあとのお店の管理画面から
+（`upgrade.sh` のあとの起動で入る。版を変えるときは、上の「ストアのプラグインを受け取る環境」）。プラグイン本体のファイルと DB のデータは残っている。上げたあとのお店の管理画面から
 入れ直したり更新したりしない（上の「[ストアのプラグインを受け取る環境](#ストアのプラグインを受け取る環境)」）。
 
 ## bin/upgrade.sh の動き
