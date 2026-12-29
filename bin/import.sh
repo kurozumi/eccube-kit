@@ -29,6 +29,7 @@
 #       元の店をメンテナンス表示にし、変わった分と DB を取り直し、データだけ（DB・画像・PluginData・ページ）を入れて
 #       bin/upgrade.sh でこのキットの版に合わせる。コードはこのリポジトリのものを使う。
 #       元の店の DB で有効なプラグインが app/Plugin に無ければ、元の店を止める前に止まる（plugins pack / add で運ぶ）。
+#       買い換えてコードが変わったものは --replace=<古いコード>:<新しいコード>（いくつでも）でデータを引き継ぐ。
 #       **途中で失敗したら、元の店のメンテナンス表示を外して営業に戻す。** DNS の向け替えは人がやる。
 #   bin/import.sh cutover --from=var/import/<名前> --old-url=https://元の店/
 #       SSH が使えない店の切り替え。人が元の店の管理画面でメンテナンス表示にし、ファイルと DB を取り直して unpack した
@@ -54,6 +55,8 @@ cd "$(dirname "$0")/.."
 . "$(dirname "$0")/lib/image.sh"
 # shellcheck source=lib/compose.sh
 . "$(dirname "$0")/lib/compose.sh"
+# shellcheck source=lib/plugin-replace.sh
+. "$(dirname "$0")/lib/plugin-replace.sh"
 
 log() { echo "[import] $*"; }
 die() { echo "[import] エラー: $*" >&2; exit 1; }
@@ -779,6 +782,25 @@ plugins_check() { # plugins_check <ダンプ> <イメージ>
     plug_extra="$(printf '%s\n' "$res" | sed -n 's/^EXTRA=//p')"
 }
 
+# --replace で渡された組を確かめ、突き合わせの結果から除く。**元の店を止める前に**止まれるように、表と列もここで見る
+replaces_check() { # replaces_check <イメージ>
+    local r o n res rc
+    for r in ${replaces[@]+"${replaces[@]}"}; do
+        o="${r%%:*}"; n="${r##*:}"
+        printf '%s\n' "$plug_missing_on" | grep -qx "$o" \
+            || die "--replace=${r}: ${o} は、元の店で有効で、このキットの app/Plugin に無いプラグインではありません（無効にしてあるなら、有効に戻して取り直してください）"
+        printf '%s\n' "$plug_extra" | grep -qx "$n" \
+            || die "--replace=${r}: ${n} が、このキットの app/Plugin にありません（または、もう元の店の DB に入っています）"
+        [ -d "$src_base/app/Plugin/$o" ] || die "--replace=${r}: 元の店から取ったファイルに app/Plugin/${o} がありません"
+        rc=0; res="$(replace_check "$1" "$src_base/app/Plugin/$o" "app/Plugin/$n")" || rc=$?
+        [ "$rc" = 0 ] || die "${o} のデータを ${n} へそのまま引き継げません:
+$(printf '%s\n' "$res" | sed 's/^/           /')
+         データの移し方を、${n} の作者に確かめてください（docs/upgrade.md「プラグインを買い換えたとき」）"
+        plug_missing_on="$(printf '%s\n' "$plug_missing_on" | grep -vx "$o" || true)"
+        plug_extra="$(printf '%s\n' "$plug_extra" | grep -vx "$n" || true)"
+    done
+}
+
 plugins_missing_die() { # plugins_missing_die <ssh-before | ssh-after | manual>
     local how
     case "$1" in
@@ -791,8 +813,12 @@ plugins_missing_die() { # plugins_missing_die <ssh-before | ssh-after | manual>
 $(printf '%s\n' "$plug_missing_on" | sed 's/^/         ・/')
          このまま入れると、元の店の DB は「有効」と言うのにファイルが無く、画面が落ちます。
          - リハーサルの環境で bin/import.sh plugins pack → できた書庫を本番へ写し、bin/import.sh plugins add <書庫>
-         - リハーサルで外した（別のプラグインに替えた）ものなら、元の店の管理画面（オーナーズストア → プラグイン一覧）で
-           ${how}"
+         - 新しい版向けに買い換えて、コードが変わったもの（Coupon4 → Coupon42 など）なら、**無効にせず**、
+           --replace=<古いコード>:<新しいコード> を付けて打つ（表と列が同じなら、データを引き継ぐ）
+         - もう使わない・データを引き継がないものなら、元の店の管理画面（オーナーズストア → プラグイン一覧）で
+           ${how}
+           （無効にすると、そのプラグインが会員・商品などの表に足した列は消える対象になり、切り替えが途中で止まります。
+             列のデータが要らないなら、無効ではなくアンインストールしてください。**そのプラグインのデータは消えます**）"
 }
 
 # ---------------------------------------------------------------- cutover
@@ -805,9 +831,12 @@ old_maint_path() { # old_maint_path <取ったフォルダの files> <元の店�
 }
 
 cmd_cutover() {
-    local src="" name="" old_url="" from=""
+    local src="" name="" old_url="" from="" replaces=()
     for a in "$@"; do
         case "$a" in
+            --replace=*)
+                replace_parse "${a#--replace=}" || die "--replace=<古いコード>:<新しいコード> の形で指定してください: $a"
+                replaces+=("${a#--replace=}") ;;
             --name=*) name="${a#--name=}" ;;
             --from=*) from="${a#--from=}" ;;
             --old-url=*) old_url="${a#--old-url=}" ;;
@@ -885,6 +914,7 @@ cmd_cutover() {
     local img; img="$(docker inspect -f '{{.Config.Image}}' "$cid")"
     local plug_missing_on plug_missing_off plug_update plug_extra
     plugins_check "$src_dump" "$img"
+    replaces_check "$img"
     if [ -n "$plug_missing_on" ]; then [ "$manual" = 1 ] && plugins_missing_die manual; plugins_missing_die ssh-before; fi
 
     echo
@@ -912,6 +942,7 @@ cmd_cutover() {
         log "  プラグインの版を上げます（bin/plugin.sh sync）:"
         printf '%s\n' "$plug_update" | sed 's/^/[import]     /'
     fi
+    [ "${#replaces[@]}" = 0 ] || log "  買い換えたプラグインへ、データを引き継ぎます（表と列が同じなのは確かめました）: ${replaces[*]}"
     [ -z "$plug_missing_off" ] || log "  元の店で無効のプラグインのうち、ここに無いもの（運びません。無効なので画面には響きません）: $(printf '%s' "$plug_missing_off" | tr '\n' ' ')"
     [ -z "$plug_extra" ] || log "  ここにあって元の店に無いプラグイン（切り替えのあとで入れる）: $(printf '%s' "$plug_extra" | tr '\n' ' ')"
     [ "$magic_old" = "$magic_now" ] || log "  .env の ECCUBE_AUTH_MAGIC を元の店の値にします"
@@ -940,7 +971,10 @@ cmd_cutover() {
     }
     local kit_backup=""
     trap 'rc=$?; if [ "$rc" != 0 ]; then echo "[import] 切り替えに失敗しました。" >&2; reopen_old
-        if [ -n "$kit_backup" ]; then echo "[import] このキットは途中の状態です（公開前）。切り替える前に戻すなら: bin/restore.sh ${kit_backup}" >&2; fi; fi' EXIT
+        # 控えたときの値に戻す。元の店の値のままだと、控えを戻す bin/restore.sh が「違う」と言って止まる
+        if [ "$magic_old" != "$magic_now" ] && [ -n "$magic_now" ] && [ "$(env_get ECCUBE_AUTH_MAGIC)" = "$magic_old" ]; then
+            set_env ECCUBE_AUTH_MAGIC "$magic_now" && echo "[import] .env の ECCUBE_AUTH_MAGIC を、切り替える前の値に戻しました" >&2; fi
+        if [ -n "$kit_backup" ]; then echo "[import] このキットは途中の状態です（公開前）。切り替える前に戻すなら: docker compose $(compose_files $prod) up -d のあと bin/restore.sh ${kit_backup}" >&2; fi; fi' EXIT
     trap 'exit 130' INT TERM
     if [ "$manual" = 0 ]; then
         local had
@@ -973,6 +1007,7 @@ cmd_cutover() {
         [ -n "$src_dump" ] || die "DB をダンプできませんでした"
         # 先に取ってから止めるまでの間に、元の店でプラグインが足されていないか
         plugins_check "$src_dump" "$img"
+        replaces_check "$img"
         [ -z "$plug_missing_on" ] || plugins_missing_die ssh-after
     fi
 
@@ -1012,7 +1047,8 @@ cmd_cutover() {
 
     log "EC-CUBE ${kit_ver} に合わせます（bin/upgrade.sh。スキーマの更新・migration。失敗したら自動で戻ります）..."
     # 確認（取ったイメージで続けるか）には y で答える。`yes |` にすると pipefail が yes の SIGPIPE を失敗と数える
-    bin/upgrade.sh "$constraint" $prod < <(yes y) > "$out/upgrade.log" 2>&1 \
+    UPGRADE_FROM_CUTOVER=1 UPGRADE_REPLACE_FROM="$src_base/app/Plugin" \
+        bin/upgrade.sh "$constraint" $prod ${replaces[@]+"${replaces[@]/#/--replace=}"} < <(yes y) > "$out/upgrade.log" 2>&1 \
         || { tail -20 "$out/upgrade.log" >&2; die "上げられませんでした（${out}/upgrade.log）"; }
     log "プラグインの版を DB に合わせます（bin/plugin.sh sync）..."
     bin/plugin.sh sync > "$out/plugin-sync.log" 2>&1 || { tail -20 "$out/plugin-sync.log" >&2; die "プラグインを合わせられませんでした（${out}/plugin-sync.log）"; }

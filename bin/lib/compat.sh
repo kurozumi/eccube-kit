@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # 系列をまたいで EC-CUBE を上げる前の点検（bin/upgrade.sh が読む）。店にも DB にも触らない。
 #
-#   compat_check <いまのイメージ> <上げた先のイメージ> <出力ディレクトリ>
+#   compat_check <いまのイメージ> <上げた先のイメージ> <出力ディレクトリ> [上げた先で使うプラグインの置き場]
 #     - PHPStan: app/Customize と app/Plugin を、いまの版と上げた先の版の両方で読み、**上げた先でだけ出る誤り**を
 #       <出力>/phpstan-new.txt に出す（元からある誤りは数えない）。プラグインが新しい版の本体のクラスやメソッドを
 #       前提にしていないと、ここに出る。読み込みで落ちる（Fatal error）より手前の、動かすと落ちるものも拾う
@@ -29,10 +29,10 @@ compat_phpstan_tools() {
     (cd "$dir" && pwd)
 }
 
-# compat_stan <イメージ> <道具の置き場> <出力>。読むのは店が書いた PHP だけ
+# compat_stan <イメージ> <道具の置き場> <出力> [プラグインの置き場]。読むのは店が書いた PHP だけ
 compat_stan() {
-    local paths="app/Customize"
-    [ -n "$(find app/Plugin -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | head -1)" ] && paths="$paths app/Plugin"
+    local paths="app/Customize" plugins="${4:-$PWD/app/Plugin}"
+    [ -n "$(find "$plugins" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | head -1)" ] && paths="$paths app/Plugin"
     # 読めないとき（イメージが壊れている・PHP が起きない・PHPStan が断った）は、空の結果を「誤り無し」と取り違えないよう 1。
     # **4.4 の本体は PHPStan 2 向けの拡張（vendor/phpstan/extension-installer）を持っていて、1.x の phar は
     # 「incompatible extensions」と言って何も読まずに 1 を返す。** 1 は「誤りがあった」と同じ値なので、素通りしていた。
@@ -40,7 +40,7 @@ compat_stan() {
     docker run --rm --user "$(id -u):$(id -g)" \
         --tmpfs /var/www/html/vendor/phpstan/extension-installer \
         -v "$PWD/app/Customize:/var/www/html/app/Customize:ro" \
-        -v "$PWD/app/Plugin:/var/www/html/app/Plugin:ro" \
+        -v "$plugins:/var/www/html/app/Plugin:ro" \
         -v "$2:/tools:ro" -e HOME=/tmp \
         --entrypoint sh "$1" -c "cd /var/www/html && php -d memory_limit=2G /tools/phpstan-${COMPAT_PHPSTAN_VER}.phar analyse -c /tools/phpstan.neon \
             --no-progress --error-format=raw --autoload-file=vendor/autoload.php ${paths} >/tmp/o 2>/tmp/e; rc=\$?; cat /tmp/o; \
@@ -63,7 +63,7 @@ compat_check() {
     mkdir -p "$out" || return 1
     rm -f "$out"/phpstan-*.txt "$out"/templates-*.txt
     tools="$(compat_phpstan_tools)" || { echo "PHPStan を用意できませんでした（ネットワーク・sha256）" > "$out/error.txt"; return 1; }
-    compat_stan "$to" "$tools" "$out/phpstan-to.txt"   || { echo "上げた先のイメージで PHPStan を流せませんでした" > "$out/error.txt"; return 1; }
+    compat_stan "$to" "$tools" "$out/phpstan-to.txt" "${4:-}"   || { echo "上げた先のイメージで PHPStan を流せませんでした" > "$out/error.txt"; return 1; }
     compat_stan "$from" "$tools" "$out/phpstan-from.txt" || { echo "いまのイメージで PHPStan を流せませんでした" > "$out/error.txt"; return 1; }
     # 上げた先でだけ出る誤り。行の頭のコンテナ内のパスを落として比べる。app/ の下だけ（本体の誤りは数えない）
     sed 's#^/var/www/html/##' "$out/phpstan-from.txt" | sort -u > "$out/phpstan-from.norm"

@@ -17,6 +17,11 @@
 #   upgrade.sh        … DB(db_data) と画像(eccube_upload) は残し、本体コードだけ差し替えて
 #                       未適用 migration を適用する（運用中の環境を上げる用）
 #
+# **プラグインを買い換えたとき（コードが変わったとき）は --replace=<古いコード>:<新しいコード>**（いくつでも）:
+#   新しいほうを var/plugin-new/<新しいコード>/ に広げてから打つ。古いほうはアンインストールも無効化もしない。
+#   表と列が同じかを確かめ、違えば何も変えずに止まる。同じなら、お店を止めたあとでフォルダを入れ替え、DB に残る
+#   古いコードを書き換えて、データをそのまま引き継ぐ。失敗したら、フォルダも DB も元に戻す（docs/upgrade.md）。
+#
 # 仕組み（重要）:
 #   eccube_app ボリュームが /var/www/html 全体を覆っているため、イメージを作り直しても
 #   既存ボリュームが残っている限り新しい本体コードは反映されない（docker/php/
@@ -47,17 +52,24 @@ cd "$(dirname "$0")/.."
 . "$(dirname "$0")/lib/theme.sh"
 # shellcheck source=lib/compat.sh
 . "$(dirname "$0")/lib/compat.sh"
+# shellcheck source=lib/plugin-replace.sh
+. "$(dirname "$0")/lib/plugin-replace.sh"
 
 # --prod は本番構成（compose.prod.yaml）で上げる指定。位置は問わない。
 # --php=8.x は PHP も一緒に変える指定。
 want_prod=0
 want_php=""
 rehearsed=0
+replaces=()
 args=()
 for a in "$@"; do
     case "$a" in
         --prod)  want_prod=1 ;;
         --rehearsed) rehearsed=1 ;;
+        --replace=*)
+            replace_parse "${a#--replace=}" || { echo "エラー: --replace=<古いコード>:<新しいコード> の形で指定してください: $a" >&2; exit 1; }
+            replaces+=("${a#--replace=}") ;;
+        --replace) echo "エラー: --replace=<古いコード>:<新しいコード> の形で指定してください。" >&2; exit 1 ;;
         --php=*) want_php="${a#--php=}" ;;
         --php)   echo "エラー: --php=8.3 の形で指定してください。" >&2; exit 1 ;;
         *)       args+=("$a") ;;
@@ -247,6 +259,51 @@ else
     multihost=0
 fi
 
+# ── 買い換えたプラグイン（--replace）。店に触る前に、フォルダと、表と列が同じかを見る ──
+# 新しいほうを動いている店の app/Plugin に置かせない: 本体は、入れていないプラグインのエンティティも読むので、
+# 同じ表を使うものが 2 つ並ぶと画面が落ちる
+new_plugins="$PWD/app/Plugin"
+swaps=()       # この upgrade がフォルダを入れ替えるもの（cutover では、もう新しいほうだけが置いてある）
+if [ "${#replaces[@]}" -gt 0 ]; then
+    for r in "${replaces[@]}"; do
+        o="${r%%:*}"; n="${r##*:}"
+        if [ -e "app/Plugin/$o" ]; then
+            od="app/Plugin/$o"; nd="var/plugin-new/$n"
+            if [ -e "app/Plugin/$n" ]; then
+                echo "[upgrade] エラー: app/Plugin に ${o} と ${n} の両方があります。同じ表を使うものが並ぶと画面が落ちるので、" >&2
+                echo "          新しいほうを移してから、もう一度: mkdir -p var/plugin-new && mv app/Plugin/${n} var/plugin-new/" >&2
+                exit 1
+            fi
+            [ -f "$nd/composer.json" ] || { echo "[upgrade] エラー: 新しいプラグインを ${nd}/ に広げてください（${nd}/composer.json がある形）。何も変えていません。" >&2; exit 1; }
+            for d in app/Plugin "$od" var/plugin-new "$nd"; do
+                [ -w "$d" ] || { echo "[upgrade] エラー: ${d} を動かす権限がありません（持ち主を確かめてください）。何も変えていません。" >&2; exit 1; }
+            done
+            swaps+=("$r")
+        else
+            od="${UPGRADE_REPLACE_FROM:-}/$o"; nd="app/Plugin/$n"
+            [ -n "${UPGRADE_REPLACE_FROM:-}" ] && [ -d "$od" ] && [ -f "$nd/composer.json" ] || { echo "[upgrade] エラー: app/Plugin/${o} がありません。何も変えていません。" >&2; exit 1; }
+        fi
+        rc=0; res="$(replace_check "${old_image_id:-$image}" "$od" "$nd")" || rc=$?
+        if [ "$rc" != 0 ]; then
+            echo "[upgrade] エラー: ${o} のデータを ${n} へそのまま引き継げません。何も変えていません。" >&2
+            [ -z "$res" ] || printf '%s\n' "$res" | sed 's/^/           /' >&2
+            echo "          データの移し方を、${n} の作者に確かめてください（docs/upgrade.md「プラグインを買い換えたとき」）。" >&2
+            exit 1
+        fi
+        echo "[upgrade] ${o} → ${n}: 使っている表と列は同じです。データを引き継ぎます。"
+    done
+    if [ "${#swaps[@]}" -gt 0 ]; then
+        # 上げた先で使うプラグインの一式を作っておき、点検はこちらを読む（店の app/Plugin はまだ変えない）
+        new_plugins="$PWD/var/upgrade/plugin-next"
+        rm -rf "$new_plugins"; mkdir -p "$new_plugins"
+        tar -C app/Plugin -h --exclude=.git -cf - . | tar -C "$new_plugins" -xf -
+        for r in "${swaps[@]}"; do
+            rm -rf "${new_plugins:?}/${r%%:*}"
+            tar -C var/plugin-new -h --exclude=.git -cf - "${r##*:}" | tar -C "$new_plugins" -xf -
+        done
+    fi
+fi
+
 # ── 系列をまたぐか ──
 # いまの系列は、動いている版 → タグ → .env の制約の順に読む
 from_series="$(printf '%s' "$running_ver" | sed -nE 's/^([0-9]+\.[0-9]+).*/\1/p')"
@@ -273,7 +330,7 @@ EOS
     if [ -n "$current_image" ] && image_uses_registry && [ -n "$old_image_id" ]; then
         target_ref="$(image_retag_php "$(image_retag_series "$current_image" "$series")" "$php_ver")"
         echo "[upgrade] 上げた先のイメージで点検します（店には触りません。数分かかることがあります）: ${target_ref}"
-        if docker pull -q "$target_ref" >/dev/null 2>&1 && compat_check "$old_image_id" "$target_ref" "$pre"; then
+        if docker pull -q "$target_ref" >/dev/null 2>&1 && compat_check "$old_image_id" "$target_ref" "$pre" "$new_plugins"; then
             pre_ok=1
         fi
     else
@@ -328,6 +385,7 @@ cat <<EOS
    - マイナー/メジャーをまたぐ場合、既存プラグインが新バージョン非対応だと起動後に
      エラーになることがあります。事前に対応状況を確認してください。
 EOS
+[ "${#replaces[@]}" = 0 ] || echo "   - プラグインを入れ替え、データを引き継ぎます: ${replaces[*]}"
 if [ "$multihost" = 1 ]; then
     if [ "$app_role" = 1 ]; then
         echo "  複数ホストのアプリホスト（migration を流さない役）です。DB のスキーマには触りません。"
@@ -473,7 +531,7 @@ fi
 #     eccube_app ボリュームを渡さないので、新イメージの本体コードがそのまま使われる。
 echo "[upgrade] 新バージョンでプラグインが読めるか確認します..."
 preflight="$(docker run --rm \
-    -v "$PWD/app/Plugin:/var/www/html/app/Plugin:ro" \
+    -v "$new_plugins:/var/www/html/app/Plugin:ro" \
     -v "$PWD/app/Customize:/var/www/html/app/Customize:ro" \
     --entrypoint sh "$image" -c 'php bin/console list 2>&1' 2>&1 || true)"
 if printf '%s' "$preflight" | grep -q 'Fatal error'; then
@@ -752,6 +810,31 @@ check_pages() {
 # 公開前（メンテナンス表示の中）に開くかを見る時間。大きな店はキャッシュの組み立てに数分かかる
 health_wait="${UPGRADE_HEALTH_TIMEOUT:-600}"
 
+# 買い換えたプラグインのフォルダの入れ替え。古いほうは var/plugin-old/ に残す（消さない）
+swapped=()
+swap_dir="var/plugin-old/$(date +%Y%m%d-%H%M%S)"
+swap_plugins() {
+    [ "${#swaps[@]}" -gt 0 ] || return 0
+    mkdir -p "$swap_dir"
+    local r
+    for r in "${swaps[@]}"; do
+        swapped+=("$r")   # 動かす前に足す（1 つ目の mv の直後の中断でも戻せるように）
+        mv "app/Plugin/${r%%:*}" "$swap_dir/"
+        mv "var/plugin-new/${r##*:}" app/Plugin/
+    done
+}
+unswap_plugins() {
+    [ "${#swapped[@]}" -gt 0 ] || return 0
+    local r o n rc=0
+    for r in "${swapped[@]}"; do
+        o="${r%%:*}"; n="${r##*:}"
+        [ ! -d "app/Plugin/$n" ] || mv "app/Plugin/$n" var/plugin-new/ || rc=1
+        [ ! -d "$swap_dir/$o" ] || mv "$swap_dir/$o" app/Plugin/ || rc=1
+    done
+    rmdir "$swap_dir" 2>/dev/null || true
+    return "$rc"
+}
+
 rollback_upgrade() {
     # パイプの中の子プロセスで呼ばれても、戻すのは親だけ
     [ "${BASH_SUBSHELL:-0}" = 0 ] || exit 1
@@ -764,6 +847,10 @@ rollback_upgrade() {
     "${dc[@]}" down >/dev/null 2>&1 || true
     cp -p "$work/env.before" .env
     echo "[upgrade]   .env を上げる前の状態に戻しました" >&2
+    if [ "${#swapped[@]}" -gt 0 ]; then
+        if unswap_plugins; then echo "[upgrade]   プラグインのフォルダを入れ替える前に戻しました" >&2
+        else ok=0; echo "[upgrade]   注意: プラグインのフォルダを戻せませんでした（古いものは ${swap_dir}）" >&2; fi
+    fi
     if [ -n "$old_image_id" ] && [ -n "$old_image_ref" ]; then
         if docker tag "$old_image_id" "$old_image_ref"; then
             echo "[upgrade]   イメージ ${old_image_ref} を上げる前のもの（${old_image_id#sha256:}）に戻しました" | sed -E 's/([0-9a-f]{12})[0-9a-f]{52}/\1/' >&2
@@ -804,6 +891,13 @@ rollback_upgrade() {
     # 新しい版が書いたキャッシュを、前の版に読ませない（読むと起動の確かめで落ち、メンテナンス表示のまま終わる）
     if [ "$ok" = 1 ] && declare -F clear_pools >/dev/null; then
         clear_pools || echo "[upgrade]   注意: キャッシュプールを消せませんでした" >&2
+    fi
+    # 切り替え（bin/import.sh cutover）の途中では、戻した先も「元の店の DB と、このキットのコード」で、まだ合っていない。
+    # 開くはずがないので待たない（以前は UPGRADE_HEALTH_TIMEOUT いっぱい＝既定 10 分、元の店を止めたまま待っていた）
+    if [ "$ok" = 1 ] && [ "${UPGRADE_FROM_CUTOVER:-0}" = 1 ]; then
+        ECCUBE_SKIP_DB_INIT=1 "${dc[@]}" up -d >/dev/null 2>&1 || true
+        echo "[upgrade] 本体と DB を、上げる前（元の店の DB を入れたところ）に戻しました。" >&2
+        exit 1
     fi
     if [ "$ok" = 1 ] && ECCUBE_SKIP_DB_INIT=1 "${dc[@]}" up -d && started=1 && wait_site "$health_wait"; then
         if [ "$maint_on" = 1 ]; then
@@ -850,6 +944,7 @@ EOS
 echo "[upgrade] コンテナを停止します（ボリュームは残します）..."
 trap rollback_upgrade ERR INT TERM HUP
 "${dc[@]}" down
+swap_plugins
 
 # 本体ボリュームを写しておく（元の版の本体・vendor・コンテナ内 .env・var/）。戻すときはこれを書き戻す。
 # 前回の upgrade の写しは、ここで置き換える（その時点のバックアップは backups/ にある）。
@@ -878,7 +973,9 @@ echo "[upgrade] インストール済みマーカーを設定します..."
 if [ "${vol_saved:-0}" = 1 ]; then
     echo "[upgrade] プラグインが置いたファイル（app/PluginData）を引き継ぎます..."
     docker run --rm -v "${prev_vol}:/from:ro" -v "${app_vol}:/to" alpine:3 sh -c \
-        'if [ -d /from/app/PluginData ]; then mkdir -p /to/app/PluginData && cp -a /from/app/PluginData/. /to/app/PluginData/; fi'
+        'if [ -d /from/app/PluginData ]; then mkdir -p /to/app/PluginData && cp -a /from/app/PluginData/. /to/app/PluginData/; fi
+         for r in "$@"; do o="/to/app/PluginData/${r%%:*}"; n="/to/app/PluginData/${r##*:}"
+             if [ -d "$o" ] && [ ! -e "$n" ]; then cp -a "$o" "$n"; fi; done' sh ${replaces[@]+"${replaces[@]}"}
 fi
 
 # 7) 公開する前にスキーマとデータを合わせる。
@@ -929,6 +1026,18 @@ clear_pools() {
     "${dc[@]}" run --rm -e ECCUBE_SKIP_DB_INIT=1 -e ECCUBE_SKIP_CACHE_CLEAR=1 \
         ec-cube runuser -u www-data -- php bin/console cache:pool:clear --all --no-interaction >/dev/null 2>&1
 }
+# 買い換えたプラグイン: DB に残る古いコードを新しいコードに書き換える。**proxy の生成とスキーマの差分より前に。**
+# あとだと、新しいプラグインが「入っていない」ことになり、引き継ぐはずの列が削除の対象になる
+if [ "${#replaces[@]}" -gt 0 ] && [ "$app_role" = 0 ]; then
+    echo "[upgrade] 買い換えたプラグインの名前を、DB で書き換えます..."
+    db_touched=1
+    if ! "${dc[@]}" run --rm -T -v "$PWD/bin/lib/plugin-replace.php:/kit-replace.php:ro" --entrypoint php ec-cube \
+            /kit-replace.php apply "${replaces[@]}" | sed 's/^/           /'; then
+        echo "[upgrade] エラー: 引き継げませんでした（理由は上）。" >&2
+        rollback_upgrade
+    fi
+fi
+
 if ! clear_pools; then
     echo "[upgrade] 注意: キャッシュプールを消せませんでした（このまま進め、開くかで確かめます）。" >&2
 fi
@@ -968,6 +1077,7 @@ $(printf '%s\n' "$risky" | sed 's/^/    /')
   これを適用すると上記のデータが失われます。よくある原因:
    - プラグインを無効化/アンインストールしたまま、その列が DB に残っている
    - プラグインが新バージョン非対応で、エンティティ拡張が読み込めていない
+   - プラグインを買い換えてコードが変わった（--replace=<古いコード>:<新しいコード> で引き継げることがあります）
   該当プラグインを有効なまま新バージョン対応版へ更新するか、列が不要なら
   手動で削除してから再実行してください。
   内容を確認のうえ意図的に適用する場合のみ: UPGRADE_ALLOW_DROP=1 bin/upgrade.sh ${ver}
@@ -1020,6 +1130,13 @@ fi
 new_ver="$(image_eccube_of_container "$("${dc[@]}" ps -q ec-cube 2>/dev/null | head -1)" 2>/dev/null || true)"
 echo "[upgrade] 完了。${current_show} -> ${new_ver:-$ver} へ更新しました。"
 bin/healthcheck.sh || true
+if [ "${#replaces[@]}" -gt 0 ]; then
+    echo "[upgrade] **プラグインを買い換えました（${replaces[*]}）。続けて bin/plugin.sh sync を打ってください**（新しいプラグインの更新処理を流します）。"
+    [ "${#swaps[@]}" = 0 ] || echo "          古いプラグインのフォルダ: ${swap_dir}（確かめ終わるまで消さないでください）"
+    for r in "${replaces[@]}"; do
+        [ ! -d "app/template/plugin/${r%%:*}" ] || echo "          app/template/plugin/${r%%:*} の上書きは効かなくなっています。使うなら ${r##*:} へ写してください"
+    done
+fi
 # オリジナルテーマを写してあるなら、本体側で変わった静的物を挙げる。
 # 写しはフォールバック無しで勝ち続けるので、**ここで見せないと誰も気づかない**。
 # **.base があるだけでは出さない。** テーマを default のまま使っている店にも

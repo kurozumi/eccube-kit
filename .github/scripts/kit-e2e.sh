@@ -4,7 +4,8 @@
 #   .github/scripts/kit-e2e.sh <系列 4.2|4.3|4.4> <mysql|postgresql>
 #
 # 流れ: init → ページが開く → security.sh check → backup → DB を変えて restore（戻ったか）→
-#       同じ系列で upgrade（作り直し・migration・ページの確認・切り戻しの仕組みを通る）→ ページが開く → doctor →
+#       同じ系列で upgrade（作り直し・migration・ページの確認・切り戻しの仕組みを通る。買い換えたプラグインへの引き継ぎも）→
+#       ページが開く → doctor →
 #       会員・注文・画像を置いて本番構成で起動 → deploy（データが残るか。列が消える更新は止まるか）→ reset.sh が止まる
 #
 # **使い捨ての場所でだけ動かす。** .env を作り直すので、.env がすでにある場所では動かない（店の .env を消さないため）。
@@ -141,9 +142,103 @@ endstep
 m="$(grep -o "\"series\":\"${series}\",\"eccube\":\"[^\"]*\"" .github/build-matrix.json || true)"
 to="${m%%$'\n'*}"; to="${to##*\"eccube\":\"}"; to="${to%\"}"
 [ -n "$to" ] || fail ".github/build-matrix.json に ${series} がありません"
+# 買い換えたプラグイン（--replace）。古いほう（KitOld）が持つ表と、会員に足した列のデータを、新しいほう（KitNew）が引き継ぐか。
+# <コード> <版> <会員に足す列>
+paid_plugin() {
+    local code="$1" ver="$2" col="$3" d="$4/$1"
+    mkdir -p "$d/Entity"
+    printf '{"name": "ec-cube/%s", "version": "%s", "description": "kit-e2e", "type": "eccube-plugin", "extra": {"code": "%s"}}\n' "$(printf '%s' "$code" | tr 'A-Z' 'a-z')" "$ver" "$code" > "$d/composer.json"
+    cat > "$d/Entity/CustomerTrait.php" <<PHP
+<?php
+
+namespace Plugin\\${code}\\Entity;
+
+use Doctrine\\ORM\\Mapping as ORM;
+use Eccube\\Annotation\\EntityExtension;
+
+/**
+ * @EntityExtension("Eccube\\Entity\\Customer")
+ */
+#[\\Eccube\\Attribute\\EntityExtension(\\Eccube\\Entity\\Customer::class)]
+trait CustomerTrait
+{
+    /** @ORM\\Column(name="${col}", type="string", length=255, nullable=true) */
+    #[ORM\\Column(name: '${col}', type: 'string', length: 255, nullable: true)]
+    private \$${col};
+}
+PHP
+    cat > "$d/Entity/KitMemo.php" <<PHP
+<?php
+
+namespace Plugin\\${code}\\Entity;
+
+use Doctrine\\ORM\\Mapping as ORM;
+
+/**
+ * @ORM\\Table(name="plg_kit_memo")
+ * @ORM\\Entity
+ */
+#[ORM\\Table(name: 'plg_kit_memo')]
+#[ORM\\Entity]
+class KitMemo
+{
+    /**
+     * @ORM\\Id
+     * @ORM\\Column(name="id", type="integer")
+     */
+    #[ORM\\Id]
+    #[ORM\\Column(name: 'id', type: 'integer')]
+    private \$id;
+
+    /** @ORM\\Column(name="memo", type="string", length=255) */
+    #[ORM\\Column(name: 'memo', type: 'string', length: 255)]
+    private \$memo;
+}
+PHP
+}
+step "買い換えたプラグインの準備（KitOld のデータを置く）"
+paid_plugin KitOld 1.0.0 kit_paid_rank app/Plugin
+bin/plugin.sh install KitOld
+sql "INSERT INTO plg_kit_memo (id, memo) VALUES (7, 'HIKITSUGU')" >/dev/null
+sql "INSERT INTO dtb_customer (id, name01, name02, email, password, secret_key, create_date, update_date, discriminator_type, kit_paid_rank) VALUES (900002, 'E2E', 'KAIKAE', 'e2e2@example.com', 'x', 'kit-e2e-key2', '2026-01-01 00:00:00', '2026-01-01 00:00:00', 'customer', 'GOLD')" >/dev/null
+# 本体の表に残るコード。片方は、わざと新しいほうに無いクラスを指す（あとで直す）
+sql "INSERT INTO dtb_csv (id, csv_type_id, entity_name, field_name, disp_name, sort_no, enabled, create_date, update_date, discriminator_type) SELECT 900001, MIN(csv_type_id), CONCAT('Plugin', CHR(92), 'KitOld', CHR(92), 'Entity', CHR(92), 'Nai'), 'memo', 'memo', 999, '1', '2026-01-01 00:00:00', '2026-01-01 00:00:00', 'csv' FROM dtb_csv" >/dev/null
+paid_data() { sql "SELECT (SELECT memo FROM plg_kit_memo WHERE id = 7), (SELECT kit_paid_rank FROM dtb_customer WHERE id = 900002)" | tr -d '\r' | tr '|' '\t'; }
+want="$(printf 'HIKITSUGU\tGOLD')"
+[ "$(paid_data)" = "$want" ] || fail "買い換え前のデータを置けていない"
+endstep
+
+step "upgrade --replace（列が違う → 店に触る前に止まる）"
+paid_plugin KitNew 2.0.0 kit_other var/plugin-new
+rc=0; { yes y || true; } | bin/upgrade.sh "$to" --replace=KitOld:KitNew > replace.log 2>&1 || rc=$?
+cat replace.log
+[ "$rc" != 0 ] && grep -q 'kit_paid_rank' replace.log && grep -q '何も変えていません' replace.log || fail "列が違う買い換えが、始める前に止まらなかった"
+[ -d app/Plugin/KitOld ] && [ ! -e app/Plugin/KitNew ] || fail "止まったのにフォルダが入れ替わっている"
+pages
+endstep
+
+step "upgrade --replace（引き継ぐ先のクラスが無い → フォルダも DB も元に戻る）"
+paid_plugin KitNew 2.0.0 kit_paid_rank var/plugin-new
+rc=0; { yes y || true; } | bin/upgrade.sh "$to" --replace=KitOld:KitNew > replace.log 2>&1 || rc=$?
+cat replace.log
+[ "$rc" != 0 ] && grep -q '引き継ぐ先が KitNew にありません' replace.log || fail "引き継ぐ先が無いのに止まらなかった"
+rm -f replace.log
+[ -d app/Plugin/KitOld ] && [ ! -e app/Plugin/KitNew ] && [ -d var/plugin-new/KitNew ] || fail "フォルダが元に戻っていない"
+[ "$(sql "SELECT code FROM dtb_plugin WHERE code LIKE 'Kit%'" | tr -d '\r')" = KitOld ] || fail "DB のコードが元に戻っていない"
+[ "$(paid_data)" = "$want" ] || fail "戻したあとにデータが無い"
+pages
+sql "UPDATE dtb_csv SET entity_name = REPLACE(entity_name, 'Nai', 'KitMemo') WHERE id = 900001" >/dev/null
+endstep
+
 step "upgrade ${to}（同じ系列。本体の作り直し・migration・ページの確認）"
 # yes は upgrade.sh が終わると SIGPIPE で落ちる。pipefail がそれを失敗にしないよう、yes の側の失敗は握る
-{ yes y || true; } | bin/upgrade.sh "$to"
+{ yes y || true; } | bin/upgrade.sh "$to" --replace=KitOld:KitNew
+bin/plugin.sh sync
+[ "$(paid_data)" = "$want" ] || fail "買い換えたプラグインへ、データが引き継がれていない"
+[ "$(sql "SELECT code FROM dtb_plugin WHERE code LIKE 'Kit%'" | tr -d '\r')" = KitNew ] || fail "DB のコードが新しくなっていない"
+[ "$(sql "SELECT version FROM dtb_plugin WHERE code = 'KitNew'" | tr -d '\r')" = 2.0.0 ] || fail "新しいプラグインの更新処理が流れていない"
+sql "SELECT entity_name FROM dtb_csv WHERE id = 900001" | grep -q KitNew || fail "CSV の設定が古いコードのまま"
+[ -d app/Plugin/KitNew ] && [ ! -e app/Plugin/KitOld ] || fail "フォルダが入れ替わっていない"
 endstep
 
 step "ページ（upgrade のあと）"
