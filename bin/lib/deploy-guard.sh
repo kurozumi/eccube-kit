@@ -207,7 +207,10 @@ deploy_admin_conflicts() {
 deploy_removed_list() {
     local base meta f blob
     for base in "$@"; do
-        git cat-file -e "${base}^{commit}" 2>/dev/null || continue
+        if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "[deploy] 注意: 出した版 ${base:0:7} が手元に無いので、その版から無くなったファイルは分かりません（git fetch してから出すと分かることがあります）" >&2
+            continue
+        fi
         while IFS= read -r -d '' meta && IFS= read -r -d '' f; do
             case "$meta" in :160000*) continue ;; esac   # submodule
             case "$f" in .env | .env.app | var/* | backups/* | .git/*) continue ;; esac
