@@ -279,8 +279,11 @@ foreach (array_slice($argv, 2) as $pair) {
             } else {
                 $p = preg_replace('#^@?[^/]+/#', '', $to);
                 $ok = false;
-                // app/template/<テーマ>/<コード>/ には、店が直したものを templates が写してある
-                foreach (["$dir/Resource/template/$p", "$dir/$p", ...array_map(static fn ($d) => "$d/$p", glob("app/template/*/$new", GLOB_ONLYDIR) ?: [])] as $c) $ok = $ok || is_file($c) || is_file("$c.twig");
+                // @<コード>/… を本体が読むのは、この 2 か所だけ（EccubeExtension::configureTwigPaths）。
+                // @ の無いほうは app/template/<テーマ>/<コード>/ も読む（店が直したものを templates が写してある）
+                $dirs = $to[0] === '@' ? ["$dir/Resource/template", "app/template/plugin/$new"]
+                    : ["$dir/Resource/template", $dir, ...(glob("app/template/*/$new", GLOB_ONLYDIR) ?: [])];
+                foreach (array_map(static fn ($d) => "$d/$p", $dirs) as $c) $ok = $ok || is_file($c) || is_file("$c.twig");
             }
             if (!$ok) { $bad[] = "{$t}.{$col} の {$v}: 引き継ぐ先が {$new} にありません"; continue; }
             $todo[] = ["UPDATE {$t} SET {$col} = ? WHERE {$col} = ?", [$to, $v]];
