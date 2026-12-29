@@ -208,6 +208,11 @@ twig=app/template/default/Block/kit_memo.twig
 mkdir -p "$(dirname "$twig")"
 printf "{%% set m = repository('Plugin\\\\\\\\KitOld\\\\\\\\Entity\\\\\\\\KitMemo') %%}{%% include 'KitOld/a.twig' %%}{# NotKitOld/ #}\\n" > "$twig"
 twig_was="$(cat "$twig")"
+# 店が足したページ（プラグインの側には無い）と、中に古いコードが書かれていない写し（手を入れていないので、新しいほうのものに替わる）
+mkdir -p app/template/default/KitOld app/Plugin/KitOld/Resource/template/Block
+echo 'MISE NO PAGE' > app/template/default/KitOld/mise.twig
+echo 'FURUI' | tee app/Plugin/KitOld/Resource/template/Block/kit_plain.twig > app/template/default/Block/kit_plain.twig
+sql "INSERT INTO dtb_page (id, page_name, url, file_name, edit_type, create_date, update_date, discriminator_type) VALUES (900001, 'E2E', 'kit_e2e_page', 'KitOld/mise', 2, '2026-01-01 00:00:00', '2026-01-01 00:00:00', 'page')" >/dev/null
 paid_data() { sql "SELECT (SELECT memo FROM plg_kit_memo WHERE id = 7), (SELECT kit_paid_rank FROM dtb_customer WHERE id = 900002)" | tr -d '\r' | tr '|' '\t'; }
 want="$(printf 'HIKITSUGU\tGOLD')"
 [ "$(paid_data)" = "$want" ] || fail "買い換え前のデータを置けていない"
@@ -224,6 +229,8 @@ endstep
 
 step "upgrade --replace（引き継ぐ先のクラスが無い → フォルダも DB も元に戻る）"
 paid_plugin KitNew 2.0.0 kit_paid_rank var/plugin-new
+mkdir -p var/plugin-new/KitNew/Resource/template/Block
+echo 'ATARASHII' > var/plugin-new/KitNew/Resource/template/Block/kit_plain.twig
 rc=0; { yes y || true; } | bin/upgrade.sh "$to" --replace=KitOld:KitNew > replace.log 2>&1 || rc=$?
 cat replace.log
 [ "$rc" != 0 ] && grep -q '引き継ぐ先が KitNew にありません' replace.log || fail "引き継ぐ先が無いのに止まらなかった"
@@ -231,7 +238,7 @@ rm -f replace.log
 [ -d app/Plugin/KitOld ] && [ ! -e app/Plugin/KitNew ] && [ -d var/plugin-new/KitNew ] || fail "フォルダが元に戻っていない"
 [ "$(sql "SELECT code FROM dtb_plugin WHERE code LIKE 'Kit%'" | tr -d '\r')" = KitOld ] || fail "DB のコードが元に戻っていない"
 [ "$(paid_data)" = "$want" ] || fail "戻したあとにデータが無い"
-[ "$(cat "$twig")" = "$twig_was" ] || fail "app/template が元に戻っていない"
+[ "$(cat "$twig")" = "$twig_was" ] && [ "$(cat app/template/default/Block/kit_plain.twig)" = FURUI ] && [ ! -e app/template/default/KitNew ] || fail "app/template が元に戻っていない"
 pages
 sql "UPDATE dtb_csv SET entity_name = REPLACE(entity_name, 'Nai', 'KitMemo') WHERE id = 900001" >/dev/null
 endstep
@@ -244,6 +251,9 @@ bin/plugin.sh sync
 [ "$(sql "SELECT code FROM dtb_plugin WHERE code LIKE 'Kit%'" | tr -d '\r')" = KitNew ] || fail "DB のコードが新しくなっていない"
 [ "$(sql "SELECT version FROM dtb_plugin WHERE code = 'KitNew'" | tr -d '\r')" = 2.0.0 ] || fail "新しいプラグインの更新処理が流れていない"
 sql "SELECT entity_name FROM dtb_csv WHERE id = 900001" | grep -q KitNew || fail "CSV の設定が古いコードのまま"
+[ "$(cat app/template/default/Block/kit_plain.twig)" = ATARASHII ] || fail "手を入れていない写しが、新しいプラグインのものに替わっていない"
+[ "$(cat app/template/default/KitNew/mise.twig)" = 'MISE NO PAGE' ] || fail "店が足したページのテンプレートが運ばれていない"
+[ "$(sql "SELECT file_name FROM dtb_page WHERE id = 900001" | tr -d '\r')" = KitNew/mise ] || fail "ページの行が古いコードのまま"
 cat "$twig"
 grep -qF 'Plugin\\KitNew\\Entity' "$twig" && grep -qF "'KitNew/a.twig'" "$twig" && grep -qF 'NotKitOld/' "$twig" || fail "app/template に古いコードが残っている（か、関係ない所まで書き換えた）"
 [ -d app/Plugin/KitNew ] && [ ! -e app/Plugin/KitOld ] || fail "フォルダが入れ替わっていない"

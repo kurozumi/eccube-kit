@@ -40,9 +40,10 @@ function calls(string $s, string $name): array
 }
 function arg(string $call, string $key): ?string
 {
-    return preg_match('/(?<![A-Za-z0-9_])' . $key . '\s*[=:]\s*(?:"([^"]*)"|\'([^\']*)\'|\\\\?(?:\w+\\\\)*Types::(\w+))/', $call, $m)
-        // Types::DATETIMETZ_MUTABLE は 'datetimetz'。_immutable も DB の型は同じ
-        ? preg_replace('/_(im)?mutable$/', '', strtolower(trim(end($m), '`"'))) : null;
+    if (!preg_match('/(?<![A-Za-z0-9_])' . $key . '\s*[=:]\s*(?:"([^"]*)"|\'([^\']*)\'|\\\\?(?:\w+\\\\)*Types::(\w+))/', $call, $m)) return null;
+    $v = strtolower(trim(end($m), '`"'));
+    // Types::DATETIMETZ_MUTABLE は 'datetimetz'。_immutable も DB の型は同じ。**型だけ。** 名前の末尾は落とさない
+    return $key === 'type' ? preg_replace('/_(im)?mutable$/', '', $v) : $v;
 }
 function has(string $s, string $name): bool { return (bool) preg_match('/(?:@|#\[|,|\\\\|\s)' . $name . '\b/', $s); }
 function snake(string $s): string { return strtolower(preg_replace('/(?<=[a-z0-9])([A-Z])/', '_$1', $s)); }
@@ -195,12 +196,12 @@ if ($cmd === 'templates' && $argc > 2) {
             $s = preg_replace('#(?<![A-Za-z0-9_])' . $old . '(?=/)#', $new, $s);
             $s = preg_replace('#(?<![A-Za-z0-9_])' . strtolower($old) . '(?=/)#', strtolower($new), $s);
         }
-        if ($s === $was) continue;
         // すぐ上で写したものは、控えではなく created.txt で消す
         $rel = substr($f, 3); $own = true;
         foreach ($pairs as [$old, $new]) {
-            if (!str_contains($f, "/$new/") && isset($stock[$old][sha1($was)])) { $s = (string) file_get_contents($stock[$old][sha1($was)]); $own = false; }
+            if (!str_contains($f, "/$new/") && basename($stock[$old][sha1($was)] ?? '') === basename($f)) { $s = (string) file_get_contents($stock[$old][sha1($was)]); $own = false; }
         }
+        if ($s === $was) continue;
         if (in_array($rel, @file('/save/created.txt', FILE_IGNORE_NEW_LINES) ?: [], true)) { $put($f, $s, $f); continue; }
         if (!is_dir('/save/t/' . dirname($rel))) mkdir('/save/t/' . dirname($rel), 0755, true);
         if (file_put_contents("/save/t/$rel", $was) === false) $fail("控えられません: $rel");
@@ -278,7 +279,8 @@ foreach (array_slice($argv, 2) as $pair) {
             } else {
                 $p = preg_replace('#^@?[^/]+/#', '', $to);
                 $ok = false;
-                foreach (["$dir/Resource/template/$p", "$dir/$p", "app/template/plugin/$new/$p"] as $c) $ok = $ok || is_file($c) || is_file("$c.twig");
+                // app/template/<テーマ>/<コード>/ には、店が直したものを templates が写してある
+                foreach (["$dir/Resource/template/$p", "$dir/$p", ...array_map(static fn ($d) => "$d/$p", glob("app/template/*/$new", GLOB_ONLYDIR) ?: [])] as $c) $ok = $ok || is_file($c) || is_file("$c.twig");
             }
             if (!$ok) { $bad[] = "{$t}.{$col} の {$v}: 引き継ぐ先が {$new} にありません"; continue; }
             $todo[] = ["UPDATE {$t} SET {$col} = ? WHERE {$col} = ?", [$to, $v]];

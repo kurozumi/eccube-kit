@@ -272,8 +272,8 @@ EC-CUBE から見ると別のプラグインなので、そのまま入れ替え
 # 1. 買った新しいほうを var/plugin-new/<新しいコード>/ に広げる（app/Plugin には置かない）
 mkdir -p var/plugin-new/Coupon44 && tar -xzf ~/Coupon44.tar.gz -C var/plugin-new/Coupon44   # 直下に composer.json がある形
 
-# 2. 古いほうは有効なまま、組を渡して上げる（いくつでも）
-bin/upgrade.sh ~4.4.0 --replace=Coupon42:Coupon44 --replace=Recommend42:Recommend44
+# 2. 古いほうは有効なまま、組を渡して上げる（いくつもあるなら、1 で全部置いてから --replace を並べる）
+bin/upgrade.sh ~4.4.0 --replace=Coupon42:Coupon44
 
 # 3. 新しいプラグインの更新処理を流す
 bin/plugin.sh sync
