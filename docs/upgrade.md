@@ -332,31 +332,27 @@ rm -rf app/Plugin/Coupon44 && cp -R ../myshop-store/app/Plugin/Coupon44 app/Plug
 bin/plugin.sh sync
 ```
 
-本番では、**先にメンテナンス表示にしてから**差し替える（表示の前に置くと、新しいプラグインが古い DB のまま動く）。上と同じように固めて送ってから:
+**本番のフォルダを手で差し替えない。** 差し替えている間も注文や裏の処理が動いていて、失敗したときに戻すものも揃わない。
+買ったプラグインも店の**非公開**リポジトリに入れ、いつもの `bin/deploy.sh` で出す（表示 → 退避 → 入れ替え → DB の更新 → 確認、の順に進む）:
 
 ```bash
-# 1. メンテナンス表示にする。deploy: で始めると、bin/deploy.sh がこの表示を引き継ぎ、終わったら外す
-docker compose exec -T ec-cube sh -c "printf 'deploy:%s' '$(openssl rand -hex 16)' > /var/www/html/.maintenance"
-#    表示の前に受け付けた注文などが終わるのを待つ（最大 30 秒）。「OK」が出なければ、もう一度打つ。出るまで 2 に進まない
-bash -c '. bin/lib/maint.sh; maint_drain docker compose' && echo OK
-# 2. 古いほうを控えて、差し替える
-mkdir -p var/plugin-old && mv app/Plugin/Coupon44 "var/plugin-old/Coupon44-$(date +%Y%m%d-%H%M%S)"
-tar -xzf var/plugins-new.tar.gz -C app/Plugin
-# 3. 退避 → DB の更新 → 確認 → 表示を外す
-bin/deploy.sh
+git add -f -A app/Plugin/Coupon44     # .gitignore が app/Plugin/* を外しているので -f。更新のたびに付ける
+git commit -m "Coupon44 を 4.4.1 に" && git push    # PR を通して main へ。公開リポジトリには入れない（買ったもの）
+bin/deploy.sh                          # 本番で（手元からなら --remote=…）
 ```
 
-途中で止まったら表示は出たまま。原因を直せるなら、直してもう一度 `bin/deploy.sh`。**やめるなら、DB とフォルダの両方を戻す**
-（DB の更新まで進んでから止まることがあり、フォルダだけ戻すと古いプラグインが新しい DB で動く）:
+初めて入れるのは、本番を `--replace` で上げ終えてから（先に main へ入れると、上げる前の本番に出てしまう）。
+
+途中で失敗したら、表示は出たまま。直せるなら直してもう一度 `bin/deploy.sh`。**やめるなら、DB とプラグインの両方を戻す**
+（DB の更新まで進んでから止まることがある）。サーバーで `git pull` する形なら:
 
 ```bash
-bin/restore.sh backups/<日時>-before-deploy    # 差し替えたあと最初に取られた退避（止まったときの案内に出る）
-# 退避には差し替えた新しいほうが入っているので、フォルダは DB のあとに戻す
-rm -rf app/Plugin/Coupon44 && cp -R var/plugin-old/Coupon44-<日時> app/Plugin/Coupon44
-bin/deploy.sh
+git revert <更新のコミット> && git push                 # 手元で。main へ
+bin/restore.sh backups/<日時>-before-deploy             # 本番で。**最初に**失敗したときの案内に出た退避
+git checkout -- app/Plugin/Coupon44 && bin/deploy.sh    # 本番で
 ```
 
-退避を取る前に止まったとき（確認で断った・退避に失敗した）は DB は変わっていないので、フォルダだけ戻して `bin/deploy.sh`。
+やり直したあとの退避には、途中まで変わった DB が入っている。最初の退避の名前を控えておく。
 
 - **上げたあとのお店の管理画面で、ストアの「アップデート」を押さない。** `bin/upgrade.sh` は本体を作り直すので、composer は
   そのプラグインを入れた覚えが無い。更新は途中で失敗し（管理画面は先にプラグインを無効にするので、無効のまま残りうる）、
@@ -367,21 +363,23 @@ bin/deploy.sh
   - `bin/upgrade.sh` で上げるときは、打つ前に書いておけば、**新しい本体に無いもの**が入る。本体が同じライブラリを持っていれば
     本体の版のままで、知らせも出ない。検証の環境で、書いたものを 1 つずつ下の `composer show` で見て、制約に合わなければ
     本番へ進まない（本体の版に合うプラグインかを作者に確かめる）
-  - **上げずにプラグインだけ更新するときは、書いただけでは入らない。** コンテナの起動時に、`vendor` に無いものだけを入れるため、
-    **もう入っているライブラリは、書いた版を変えても古いまま**で、知らせも出ない。本番なら上の 1 と 2 の間で、自分で入れて版を確かめる:
+  - **上げずにプラグインだけ更新するときは、書いただけでは入らない**（起動のときに、`vendor` に無いものだけを入れる）。新しく要る
+    ライブラリは、`bin/deploy.sh` の前に入れて確かめる:
 
     ```bash
     docker compose exec -T -u www-data ec-cube composer require --no-interaction --no-scripts --no-plugins "league/csv:^9.8"
     docker compose exec -T -u www-data ec-cube composer show league/csv | grep versions    # 書いた制約に合う版か
     ```
 
-    `could not be resolved` と出たら入っていない（元の版のまま）。本体が求める PHP や部品の版と合わないので、差し替えに進まない。
+    `could not be resolved` と出たら入っていない。本体が求める PHP や部品の版と合わないので、先へ進まない
+  - **もう入っているライブラリの版が変わる更新は、この手順では扱えない。** 動いている古いプラグインにも影響し、上の戻し方では
+    ライブラリは戻らない。検証の環境で、上げ方と戻し方の両方を通してから
 - 1 つの認証キーを窓口の環境でも使ってよいか、買ったプラグインを店の本番と検証の両方に置いてよいかは、ストアと作者の決まりを
   確かめる
 
 > 公式プラグイン 6 本と EC-CUBE の[模擬ストア](https://doc4.ec-cube.net/plugin_mock_package_api)で、4.3 → 4.4（alpha）の
-> 受け取り・買い換え・アップデートを通した。本番での差し替え（表示 → 差し替え → `bin/deploy.sh`）は、試験用のプラグインと
-> 4.3 / MariaDB の本番構成で通した。**本物のストアでは試していない。** 4.4 の alpha はストアの接続先がまだ 4.3 用なので、
+> 受け取り・買い換え・アップデートを通した。本番の更新と、失敗したあとの戻し方は、試験用のプラグインと
+> 4.3 / MariaDB の本番構成（サーバーで `git pull` する形）で通した。**本物のストアでは試していない。** 4.4 の alpha はストアの接続先がまだ 4.3 用なので、
 > 正式版が出てから、窓口の環境で目当てのプラグインが出るかを先に見る。
 
 ## マイナーバージョンが出たときの段取り
@@ -455,7 +453,7 @@ matrix:
 最後の行が要注意。オーナーズストア経由のインストールは `composer require ec-cube/<code>`
 を実行するため、composer の管理状態が `eccube_app` ボリュームに載る。**依存パッケージを
 持つストア製プラグインは、そのライブラリを `app/Customize/composer.extra.json` に書いておく**こと
-（`upgrade.sh` のあとの起動で、新しい本体に無いものが入る。版の確かめ方と変え方は、上の「ストアのプラグインを受け取る環境」）。プラグイン本体のファイルと DB のデータは残っている。上げたあとのお店の管理画面から
+（`upgrade.sh` のあとの起動で、新しい本体に無いものが入る。版の確かめ方は、上の「ストアのプラグインを受け取る環境」）。プラグイン本体のファイルと DB のデータは残っている。上げたあとのお店の管理画面から
 入れ直したり更新したりしない（上の「[ストアのプラグインを受け取る環境](#ストアのプラグインを受け取る環境)」）。
 
 ## bin/upgrade.sh の動き
