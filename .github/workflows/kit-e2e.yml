@@ -1,6 +1,7 @@
 # キットを最初から最後まで通して試す（.github/scripts/kit-e2e.sh）。
 # 系列（4.2・4.3・4.4）× DB（MariaDB・PostgreSQL）の 6 組で、
-#   init → ページが開く → security.sh check → backup → DB を変えて restore（戻ったか）→ 同じ系列で upgrade → ページ → doctor
+#   init → ページが開く → security.sh check → backup → DB を変えて restore（戻ったか）→ 同じ系列で upgrade → ページ → doctor →
+#   会員・注文・画像を置いて本番構成で deploy（データが残るか、列が消える更新で止まるか）
 # を流す。**自動で更新を取り込む（自動マージする）ための土台。** ここが通らない変更は、人が見ても通さない。
 #
 # いつ流すか:

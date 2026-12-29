@@ -57,8 +57,15 @@ use Eccube\Service\SchemaService;
  * Doctrine のメタデータは有効なプラグインしか知らないので、無効なものはエンティティの
  * 属性をリフレクションで直接読む。
  *
- * **EC-CUBE 4.2 / 4.3 では何もしない**（本体の処理へそのまま渡す）。Doctrine が古く、
+ * **EC-CUBE 4.2 / 4.3 では 1. と 2. は何もしない**（本体の処理へそのまま渡す）。Doctrine が古く、
  * 名前の変更の推測を止める設定が無い。
+ *
+ * ## 3. 本番の反映では、列が消えるなら打つ前に止める（4.2 / 4.3 / 4.4）
+ *
+ * 環境変数 ECCUBE_KIT_DROP_GUARD=1 のとき（bin/plugin.sh sync、つまり bin/deploy.sh が立てる）は、打つ SQL を
+ * 先に作り、列・テーブルの削除か名前の変更が混じっていたら**1 つも打たずに例外にする。**
+ * プラグインの新しい版が列を外した、4.2 / 4.3 で無効のプラグインの列が残っている、のどちらでも、
+ * データが黙って消えないようにするため（bin/upgrade.sh の検査と同じ考え）。
  */
 class RenameSafeSchemaService extends SchemaService
 {
@@ -79,7 +86,18 @@ class RenameSafeSchemaService extends SchemaService
      */
     public function updateSchema($generatedFiles, $proxiesDirectory, $saveMode = false): void
     {
+        $guard = '1' === getenv('ECCUBE_KIT_DROP_GUARD');
+
         if (!self::isSupported()) {
+            if ($guard) {
+                // 確かめるのと打つのを同じコールバックの中でやる（中身は本体の updateSchema と同じ）
+                $this->executeCallback(function (SchemaTool $tool, array $metaData) use ($saveMode): void {
+                    self::assertNoDataLoss($tool->getUpdateSchemaSql($metaData, $saveMode));
+                    $tool->updateSchema($metaData, $saveMode);
+                }, $generatedFiles, $proxiesDirectory);
+
+                return;
+            }
             parent::updateSchema($generatedFiles, $proxiesDirectory, $saveMode);
 
             return;
@@ -96,8 +114,12 @@ class RenameSafeSchemaService extends SchemaService
             return;
         }
 
-        $this->executeCallback(function (SchemaTool $tool, array $metaData) use ($saveMode, $connection): void {
-            foreach ($this->buildUpdateSql($tool, $metaData, (bool) $saveMode) as $sql) {
+        $this->executeCallback(function (SchemaTool $tool, array $metaData) use ($saveMode, $connection, $guard): void {
+            $sqls = $this->buildUpdateSql($tool, $metaData, (bool) $saveMode);
+            if ($guard) {
+                self::assertNoDataLoss($sqls);
+            }
+            foreach ($sqls as $sql) {
                 $connection->executeStatement($sql);
             }
         }, $generatedFiles, $proxiesDirectory);
@@ -323,6 +345,61 @@ class RenameSafeSchemaService extends SchemaService
         }
 
         return $owned;
+    }
+
+    /**
+     * 列・テーブルの削除か名前の変更が混じっていたら例外にする。
+     *
+     * @param array<string> $sqls
+     */
+    private static function assertNoDataLoss(array $sqls): void
+    {
+        $risky = self::riskySql($sqls);
+        if ([] !== $risky) {
+            throw new \RuntimeException("DB の列かテーブルが消える（または名前が変わる）更新なので、打たずに止めました。DB は変えていません。\n  ".implode("\n  ", $risky));
+        }
+    }
+
+    /**
+     * データが失われる・別の列へ移る SQL だけを返す。
+     * 索引・外部キー・既定値などの DROP は貼り直しで普通に出るので数えない。
+     * MySQL の CHANGE は型を変えるだけでも `CHANGE a a` と打つので、名前が違うものだけを数える。
+     *
+     * @param array<string> $sqls
+     *
+     * @return list<string>
+     */
+    public static function riskySql(array $sqls): array
+    {
+        $risky = [];
+        foreach ($sqls as $sql) {
+            // 引用符の中を先に片付ける（中の言葉や記号を SQL と取り違えないため）。引用符は 2 つ重ねて書かれる。
+            //   '…'（COMMENT / DEFAULT の値）→ 空にする
+            //   `…` / "…"（名前）→ q_<16 進> に置き換える（index のような予約語の列や、記号の入った名前も 1 語になる）
+            $scan = (string) preg_replace_callback(
+                '/\'(?:[^\']|\'\')*\'|`(?:[^`]|``)*`|"(?:[^"]|"")*"/',
+                static fn (array $q): string => "'" === $q[0][0] ? "''" : 'q_'.bin2hex(str_replace($q[0][0].$q[0][0], $q[0][0], substr($q[0], 1, -1))),
+                $sql
+            );
+            $name = static fn (string $w): string => strtolower(str_starts_with($w, 'q_') && ctype_xdigit(substr($w, 2)) && 0 === strlen($w) % 2 ? (string) hex2bin(substr($w, 2)) : $w);
+            $rest = (string) preg_replace('/\bDROP\s+(INDEX|FOREIGN\s+KEY|PRIMARY\s+KEY|CONSTRAINT|DEFAULT|NOT\s+NULL)\b/i', '', $scan);
+            // PostgreSQL の ALTER 列 DROP IDENTITY / EXPRESSION だけを外す（MySQL では identity という名前の列の削除でもありうる）
+            $rest = (string) preg_replace('/\bALTER\s+(?:COLUMN\s+)?\w+\s+DROP\s+(IDENTITY|EXPRESSION)\b/i', '', $rest);
+            $hit = (bool) preg_match('/\bDROP\b/i', $rest);
+            if (preg_match_all('/\bCHANGE\s+(?:COLUMN\s+)?(\w+)\s+(\w+)/i', $scan, $m, PREG_SET_ORDER)) {
+                foreach ($m as $c) {
+                    $hit = $hit || $name($c[1]) !== $name($c[2]);
+                }
+            }
+            if (!preg_match('/\bRENAME\s+INDEX\b|^\s*ALTER\s+INDEX\b/i', $scan)) {
+                $hit = $hit || (bool) preg_match('/\bRENAME\s+(COLUMN|TO)\b/i', $scan);
+            }
+            if ($hit) {
+                $risky[] = $sql;
+            }
+        }
+
+        return $risky;
     }
 
     private static function normalize(string $name): string

@@ -41,7 +41,9 @@
 #   5. migration             app/DoctrineMigrations（CustomizeMigrations）と本体の未適用分
 #   5b. プラグインの DB      ファイルだけ新しくなったプラグインを DB に追いつかせる（bin/plugin.sh sync）。
 #                            版が変わったものは本体の更新処理、エンティティだけ変わったものはスキーマ更新。
-#                            打たないと、列を足した版で画面が「Column not found」の 500 になる
+#                            打たないと、列を足した版で画面が「Column not found」の 500 になる。
+#                            **列が消える更新なら、打つ前に止まる**（データが消えてよいと確かめたときだけ
+#                            DEPLOY_ALLOW_DROP=<プロジェクト名>）
 #   6. proxy の生成          エンティティ拡張（プラグインのトレイト）を反映
 #   7. キャッシュ            プール → OPcache → warmup（bin/plugin.sh reload と同じ）
 #   8. 疎通確認             落ちていれば **OFF にしない。** 壊れた画面より 503 のほうがまし
@@ -208,6 +210,10 @@ if [ -n "$remote" ]; then
     elif [ "$do_pull" = 0 ]; then
         args="$args --no-pull"
     fi
+    if [ -n "${DEPLOY_ALLOW_DROP:-}" ]; then
+        case "$DEPLOY_ALLOW_DROP" in *[!A-Za-z0-9_-]*) die "DEPLOY_ALLOW_DROP はプロジェクト名にしてください" ;; esac
+        envs="${envs}DEPLOY_ALLOW_DROP='${DEPLOY_ALLOW_DROP}' "
+    fi
     log "${host} の ${path} で実行します（${mode}）"
     exec ssh -t "$host" "cd '${path}' && ${envs}bin/deploy.sh${args}"
 fi
@@ -238,6 +244,11 @@ is_prod=0; guard_is_prod_stack && is_prod=1
 proj="$(guard_project_name)"; proj="${proj:-$(basename "$PWD")}"
 branch="$(deploy_branch)"
 by="${sent_by:-$(deploy_whoami)}"
+allow_drop=0
+if [ -n "${DEPLOY_ALLOW_DROP:-}" ]; then
+    [ "$DEPLOY_ALLOW_DROP" = "$proj" ] || die "DEPLOY_ALLOW_DROP がプロジェクト名（${proj}）と違います。何も変えていません。"
+    allow_drop=1
+fi
 planned=""
 if [ -d .git ] && [ "$do_pull" = 1 ]; then
     cur="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')"
@@ -571,7 +582,7 @@ ec php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migra
 # `git -C app/Plugin/<Code> pull` などでファイルだけ新しくした版が列やテーブルを足していると、
 # 本体の更新処理を通っていないので DB に無い。キャッシュを組み立てる前にやる（組み立ては列を読む）。
 log "プラグインの DB を確かめます（ファイルだけ新しくなったものがあれば追いつかせます）..."
-PLUGIN_SYNC_NO_SETTLE=1 bin/plugin.sh sync
+PLUGIN_SYNC_NO_SETTLE=1 PLUGIN_ALLOW_DROP="$allow_drop" bin/plugin.sh sync
 
 # ── 6. proxy ──
 log "エンティティ proxy を生成します..."

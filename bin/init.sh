@@ -188,7 +188,7 @@ else
     echo "[init] この店の DB はもう作られているので、パスワード類はそのままにします。"
     for pair in "DB_PASSWORD=eccube_pass" "DB_ROOT_PASSWORD=change_me_root"; do
         if grep -qE "^${pair}$" .env 2>/dev/null; then
-            echo "[init] 警告: ${pair%%=*} が既定値のままです。変えるなら docker compose down -v でデータごと作り直しが要ります。"
+            echo "[init] 警告: ${pair%%=*} が既定値のままです。データを残したまま変えられます: docs/data-safety.md「DB のパスワードを変える」"
         fi
     done
 fi

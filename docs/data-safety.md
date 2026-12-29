@@ -90,6 +90,64 @@ DB を戻しても誰もログインできない**（全パスワードのハッ
 
 ---
 
+### 本番の反映（deploy）では、列が消える更新も止まります
+
+`bin/deploy.sh` は、先に DB と画像を退避してから反映します。そのうえで、プラグインの更新に
+**DB の列やテーブルの削除・名前の変更**が混じっていたら、その更新を打たずに止まります（メンテナンス表示のまま）。
+止まったら、プラグインを前の版に戻してもう一度反映すれば、データはそのままで開きます。
+データが消えてよいと確かめたときだけ、`DEPLOY_ALLOW_DROP=<プロジェクト名>` を付けて反映します。
+
+**自分で書いた migration（`app/DoctrineMigrations`）の中身までは見ません。** 書いたとおりに打つので、列やデータを
+消す migration は、テスト環境で確かめてから本番へ出してください。
+
+---
+
+## DB のパスワードを変える
+
+`.env` の `DB_PASSWORD` / `DB_ROOT_PASSWORD` が初期値のままでも、**データを残したまま変えられます。**
+`docker compose down -v` は要りません（打つと注文も会員も消えます）。`.env` だけを書き換えると DB に繋がらなく
+なるので、DB の側から先に変えます。起動し直すまで店が開かなくなるので、お客さんの少ない時間に。
+
+```bash
+bin/backup.sh                       # 先に退避
+new="$(openssl rand -hex 16)"; new_root="$(openssl rand -hex 16)"
+# 途中で画面を閉じても分からなくならないように、DB を変える前に新しい .env を作っておく
+mkdir -p var; ( umask 077; sed -e "s|^DB_PASSWORD=.*|DB_PASSWORD=${new}|" -e "s|^DB_ROOT_PASSWORD=.*|DB_ROOT_PASSWORD=${new_root}|" .env > var/env.new )
+```
+
+MariaDB / MySQL（既定）:
+
+```bash
+new="$(sed -n 's/^DB_PASSWORD=//p' var/env.new)"; new_root="$(sed -n 's/^DB_ROOT_PASSWORD=//p' var/env.new)"
+docker compose exec -T -e NEW="$new" -e NEW_ROOT="$new_root" db sh -s <<'EOF'
+MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot <<SQL
+ALTER USER '$MYSQL_USER'@'%' IDENTIFIED BY '$NEW';
+ALTER USER IF EXISTS 'root'@'%' IDENTIFIED BY '$NEW_ROOT';
+ALTER USER 'root'@'localhost' IDENTIFIED BY '$NEW_ROOT';
+SQL
+EOF
+```
+
+PostgreSQL（`DB_ROOT_PASSWORD` は使っていないので、`.env` の値だけ変わります）:
+
+```bash
+new="$(sed -n 's/^DB_PASSWORD=//p' var/env.new)"; new_root="$(sed -n 's/^DB_ROOT_PASSWORD=//p' var/env.new)"
+docker compose exec -T -e NEW="$new" db sh -s <<'EOF'
+psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "ALTER USER \"$POSTGRES_USER\" PASSWORD '$NEW'"
+EOF
+```
+
+**エラーが出ていないことを確かめてから**、`.env` を合わせて起動し直します。
+
+```bash
+cp -p .env .env.bak && cat var/env.new > .env
+bin/publish.sh                      # 本番。開発なら docker compose up -d
+```
+
+開くことを確かめたら `.env.bak` と `var/env.new` を消し、新しい `.env` の控えを取ります。
+
+---
+
 ## 消してしまったら
 
 **`down -v` を取り消す方法はありません。** ボリュームは即座に削除されます。
