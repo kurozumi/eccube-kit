@@ -222,16 +222,23 @@ deploy_removed_list() {
 #   deploy_remove_listed <一覧のファイル> <控えのフォルダ>
 # **中身が、出したどれかの版と同じものだけ。** サーバーで直されていたら残して名前を出す（人が決める）
 deploy_remove_listed() {
-    local list="$1" prev="$2" rec f d now kept="" moved=0
+    local list="$1" prev="$2" rec f d up now kept="" moved=0
     while IFS= read -r -d '' rec; do
         f="${rec#*$'\t'}"
         case "/$f/" in */../* | */./* | *//*) echo "[deploy] 注意: 一覧の名前が変なので触りません: ${f}" >&2; continue ;; esac
         case "$f" in .env | .env.app | var/* | backups/* | .git/*) continue ;; esac
+        # 改行を含む名前は、下の 1 行ずつの突き合わせで取り違えるので触らない
+        case "$f" in *$'\n'*) echo "[deploy] 注意: 名前に改行があるので触りません: ${f}" >&2; continue ;; esac
+        # 途中のフォルダがリンクなら触らない（たどった先が backups/ や var/ のことがある）
+        up="$(dirname "$f")"
+        while [ "$up" != . ] && [ ! -L "$up" ]; do up="$(dirname "$up")"; done
+        if [ "$up" != . ]; then echo "[deploy] 注意: ${up} がリンクなので触りません: ${f}" >&2; continue; fi
         if [ -L "$f" ]; then now="$(readlink "$f" | tr -d '\n' | git_blob_sha)"
         elif [ -f "$f" ]; then now="$(git_blob_sha < "$f")" || now=""
         else continue; fi
-        # 同じ名前が、出した版の数だけ並ぶ。どれとも違うものだけを残す
-        if ! tr '\0' '\n' < "$list" | grep -qxF -- "${now}"$'\t'"${f}"; then
+        # 同じ名前が、出した版の数だけ並ぶ。どれとも違うものだけを残す。
+        # grep に -q を付けない（見つけた所で終わり、一覧が長いと tr が SIGPIPE で落ちて「無い」と取り違える。pipefail）
+        if ! tr '\0' '\n' < "$list" | grep -xF -- "${now}"$'\t'"${f}" >/dev/null; then
             case "$kept" in *"|${f}|"*) ;; *) kept="${kept}|${f}|"; echo "[deploy] 注意: 新しい版で無くなったファイルですが、サーバーで直されているので残します: ${f}" >&2 ;; esac
             continue
         fi
