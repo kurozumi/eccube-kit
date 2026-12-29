@@ -1057,6 +1057,7 @@ cmd_cutover() {
                     dst="app/template/${tdir}/${rel}"
                     [ ! -e "$dst" ] && [ ! -e "app/template/${tdir}/${r##*:}/${rel#"${r%%:*}/"}" ] || continue
                     mkdir -p "$(dirname "$dst")" && cp "$src_base/app/template/$t/$rel" "$dst" || die "${dst} を置けませんでした"
+                    differ="$(printf '%s\n' "$differ" | grep -vF " → ${dst}" || true)"   # 運んだので、「運んでいません」に挙げない
                     log "  ${dst} を元の店から運びました（${r%%:*} が使っていたもの）"
                 done < <(cd "$src_base/app/template/$t" && { grep -rlE --include='*.twig' "(^|[^A-Za-z0-9_])Plugin\\\\+${r%%:*}\\\\|(^|[^A-Za-z0-9_])${r%%:*}/" . || true; find . -path "./${r%%:*}/*" -name '*.twig'; } | sed 's#^\./##' | sort -u)
             done
@@ -1068,6 +1069,7 @@ cmd_cutover() {
     UPGRADE_FROM_CUTOVER=1 UPGRADE_REPLACE_FROM="$src_base/app/Plugin" \
         bin/upgrade.sh "$constraint" $prod ${replaces[@]+"${replaces[@]/#/--replace=}"} < <(yes y) > "$out/upgrade.log" 2>&1 \
         || { tail -20 "$out/upgrade.log" >&2; die "上げられませんでした（${out}/upgrade.log）"; }
+    grep '（店が直したもの' "$out/upgrade.log" | sed 's/^ */[import]   /' || true
     log "プラグインの版を DB に合わせます（bin/plugin.sh sync）..."
     bin/plugin.sh sync > "$out/plugin-sync.log" 2>&1 || { tail -20 "$out/plugin-sync.log" >&2; die "プラグインを合わせられませんでした（${out}/plugin-sync.log）"; }
     bin/healthcheck.sh > "$out/healthcheck.log" 2>&1 || { cat "$out/healthcheck.log" >&2; die "開くかの確認に失敗しました"; }
