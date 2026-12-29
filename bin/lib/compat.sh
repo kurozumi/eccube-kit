@@ -25,7 +25,9 @@ compat_phpstan_tools() {
         [ "$(_compat_sha "${phar}.part" | cut -d' ' -f1)" = "$COMPAT_PHPSTAN_SHA" ] || { rm -f "${phar}.part"; return 1; }
         mv "${phar}.part" "$phar"
     fi
-    printf 'parameters:\n    level: 1\n    reportUnmatchedIgnoredErrors: false\n    treatPhpDocTypesAsCertain: false\n' > "${dir}/phpstan.neon"
+    # 作者の開発用の設定（rector.php など）は店では動かないので読まない。公式の 4.4 版のプラグインは全部これを持っていて、
+    # 読むと「上げた先でだけ出る誤り」になり、必ず止まっていた
+    printf 'parameters:\n    level: 1\n    reportUnmatchedIgnoredErrors: false\n    treatPhpDocTypesAsCertain: false\n    excludePaths:\n        - */rector.php\n        - */.php-cs-fixer*.php\n' > "${dir}/phpstan.neon"
     (cd "$dir" && pwd)
 }
 

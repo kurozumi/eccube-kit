@@ -466,7 +466,7 @@ cmd_diagnose() {
         [ "$($sha_cmd "${phar}.part" | cut -d' ' -f1)" = "$PHPSTAN_SHA" ] || { rm -f "${phar}.part"; die "PHPStan の sha256 が合いません。取り直してください"; }
         mv "${phar}.part" "$phar"
     fi
-    printf 'parameters:\n    level: 1\n    reportUnmatchedIgnoredErrors: false\n    treatPhpDocTypesAsCertain: false\n' > "${cache}/phpstan.neon"
+    printf 'parameters:\n    level: 1\n    reportUnmatchedIgnoredErrors: false\n    treatPhpDocTypesAsCertain: false\n    excludePaths:\n        - */rector.php\n        - */.php-cs-fixer*.php\n' > "${cache}/phpstan.neon"
     local tools; tools="$(cd "$cache" && pwd)"
 
     local to_img="${IMAGE_BASE}:${to}" from_img="${IMAGE_BASE}:${series}"
