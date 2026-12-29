@@ -812,21 +812,36 @@ health_wait="${UPGRADE_HEALTH_TIMEOUT:-600}"
 
 # 買い換えたプラグインのフォルダの入れ替え。古いほうは var/plugin-old/ に残す（消さない）
 swapped=()
+tpl_touched=0
 swap_dir="var/plugin-old/$(date +%Y%m%d-%H%M%S)"
+tpl_run() { # tpl_run <templates | templates-undo> [組…]。app/template は管理画面（www-data）のファイルもあるので root で
+    local r od v=()
+    for r in "${replaces[@]}"; do
+        od="$PWD/$swap_dir/${r%%:*}"; [ -d "$od" ] || od="${UPGRADE_REPLACE_FROM:-}/${r%%:*}"
+        [ ! -d "$od" ] || v+=(-v "$(cd "$od" && pwd):/old/${r%%:*}:ro")
+    done
+    docker run --rm --network none -v "$PWD/app/template:/t" -v "$PWD/$swap_dir/template:/save" -v "$PWD/app/Plugin:/new:ro" ${v[@]+"${v[@]}"} \
+        -v "$PWD/bin/lib/plugin-replace.php:/kit-replace.php:ro" --entrypoint php "$image" /kit-replace.php "$@"
+}
 swap_plugins() {
-    [ "${#swaps[@]}" -gt 0 ] || return 0
-    mkdir -p "$swap_dir"
+    [ "${#replaces[@]}" -gt 0 ] || return 0
+    mkdir -p "$swap_dir/template"
     local r
-    for r in "${swaps[@]}"; do
+    for r in ${swaps[@]+"${swaps[@]}"}; do
         swapped+=("$r")   # 動かす前に足す（1 つ目の mv の直後の中断でも戻せるように）
         mv "app/Plugin/${r%%:*}" "$swap_dir/"
         mv "var/plugin-new/${r##*:}" app/Plugin/
     done
+    tpl_touched=1
+    tpl_run templates "${replaces[@]}" > "$swap_dir/template/changed.txt"
+    [ ! -s "$swap_dir/template/changed.txt" ] || { echo "[upgrade] app/template に残る古いプラグインの名前を書き換えました:"; sed 's/^/           /' "$swap_dir/template/changed.txt"; }
 }
 unswap_plugins() {
-    [ "${#swapped[@]}" -gt 0 ] || return 0
     local r o n rc=0
-    for r in "${swapped[@]}"; do
+    if [ "$tpl_touched" = 1 ]; then
+        if tpl_run templates-undo; then rm -rf "${swap_dir:?}/template"; else rc=1; fi
+    fi
+    for r in ${swapped[@]+"${swapped[@]}"}; do
         o="${r%%:*}"; n="${r##*:}"
         [ ! -d "app/Plugin/$n" ] || mv "app/Plugin/$n" var/plugin-new/ || rc=1
         [ ! -d "$swap_dir/$o" ] || mv "$swap_dir/$o" app/Plugin/ || rc=1
@@ -847,9 +862,9 @@ rollback_upgrade() {
     "${dc[@]}" down >/dev/null 2>&1 || true
     cp -p "$work/env.before" .env
     echo "[upgrade]   .env を上げる前の状態に戻しました" >&2
-    if [ "${#swapped[@]}" -gt 0 ]; then
-        if unswap_plugins; then echo "[upgrade]   プラグインのフォルダを入れ替える前に戻しました" >&2
-        else ok=0; echo "[upgrade]   注意: プラグインのフォルダを戻せませんでした（古いものは ${swap_dir}）" >&2; fi
+    if [ "${#swapped[@]}" -gt 0 ] || [ "$tpl_touched" = 1 ]; then
+        if unswap_plugins; then echo "[upgrade]   プラグインのフォルダと app/template を、入れ替える前に戻しました" >&2
+        else ok=0; echo "[upgrade]   注意: プラグインのフォルダか app/template を戻せませんでした（古いものは ${swap_dir}）" >&2; fi
     fi
     if [ -n "$old_image_id" ] && [ -n "$old_image_ref" ]; then
         if docker tag "$old_image_id" "$old_image_ref"; then
@@ -1133,9 +1148,7 @@ bin/healthcheck.sh || true
 if [ "${#replaces[@]}" -gt 0 ]; then
     echo "[upgrade] **プラグインを買い換えました（${replaces[*]}）。続けて bin/plugin.sh sync を打ってください**（新しいプラグインの更新処理を流します）。"
     [ "${#swaps[@]}" = 0 ] || echo "          古いプラグインのフォルダ: ${swap_dir}（確かめ終わるまで消さないでください）"
-    for r in "${replaces[@]}"; do
-        [ ! -d "app/template/plugin/${r%%:*}" ] || echo "          app/template/plugin/${r%%:*} の上書きは効かなくなっています。使うなら ${r##*:} へ写してください"
-    done
+    [ ! -s "$swap_dir/template/changed.txt" ] || echo "          app/template を書き換えたので、画面を確かめて git commit してください（元の中身: ${swap_dir}/template/t）"
 fi
 # オリジナルテーマを写してあるなら、本体側で変わった静的物を挙げる。
 # 写しはフォールバック無しで勝ち続けるので、**ここで見せないと誰も気づかない**。

@@ -1045,6 +1045,24 @@ cmd_cutover() {
     fi
     tar -xzf "$out/admin-files.tar.gz" || die "ページ（app/template/user_data）を入れられませんでした"
 
+    # 買い換えたプラグインが元の店の app/template へ写していたテンプレート（ブロックなど）のうち、ここに無いもの。DB のブロックや
+    # ページの行が指しているので、無いと画面が 500 になる。中の古いコードは bin/upgrade.sh が書き換える
+    if [ "${#replaces[@]}" -gt 0 ]; then
+        local tdir rel dst t r
+        for t in default "$theme"; do
+            [ -n "$t" ] && [ -d "$src_base/app/template/$t" ] || continue
+            tdir=default; [ "$t" = "$theme" ] && tdir=original
+            for r in "${replaces[@]}"; do
+                while IFS= read -r rel; do
+                    dst="app/template/${tdir}/${rel}"
+                    [ ! -e "$dst" ] && [ ! -e "app/template/${tdir}/${r##*:}/${rel#"${r%%:*}/"}" ] || continue
+                    mkdir -p "$(dirname "$dst")" && cp "$src_base/app/template/$t/$rel" "$dst" || die "${dst} を置けませんでした"
+                    log "  ${dst} を元の店から運びました（${r%%:*} が使っていたもの）"
+                done < <(cd "$src_base/app/template/$t" && { grep -rlE --include='*.twig' "(^|[^A-Za-z0-9_])Plugin\\\\+${r%%:*}\\\\|(^|[^A-Za-z0-9_])${r%%:*}/" . || true; find . -path "./${r%%:*}/*" -name '*.twig'; } | sed 's#^\./##' | sort -u)
+            done
+        done
+    fi
+
     log "EC-CUBE ${kit_ver} に合わせます（bin/upgrade.sh。スキーマの更新・migration。失敗したら自動で戻ります）..."
     # 確認（取ったイメージで続けるか）には y で答える。`yes |` にすると pipefail が yes の SIGPIPE を失敗と数える
     UPGRADE_FROM_CUTOVER=1 UPGRADE_REPLACE_FROM="$src_base/app/Plugin" \

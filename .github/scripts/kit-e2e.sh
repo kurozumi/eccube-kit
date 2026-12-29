@@ -203,6 +203,11 @@ sql "INSERT INTO plg_kit_memo (id, memo) VALUES (7, 'HIKITSUGU')" >/dev/null
 sql "INSERT INTO dtb_customer (id, name01, name02, email, password, secret_key, create_date, update_date, discriminator_type, kit_paid_rank) VALUES (900002, 'E2E', 'KAIKAE', 'e2e2@example.com', 'x', 'kit-e2e-key2', '2026-01-01 00:00:00', '2026-01-01 00:00:00', 'customer', 'GOLD')" >/dev/null
 # 本体の表に残るコード。片方は、わざと新しいほうに無いクラスを指す（あとで直す）
 sql "INSERT INTO dtb_csv (id, csv_type_id, entity_name, field_name, disp_name, sort_no, enabled, create_date, update_date, discriminator_type) SELECT 900001, MIN(csv_type_id), CONCAT('Plugin', CHR(92), 'KitOld', CHR(92), 'Entity', CHR(92), 'Nai'), 'memo', 'memo', 999, '1', '2026-01-01 00:00:00', '2026-01-01 00:00:00', 'csv' FROM dtb_csv" >/dev/null
+# プラグインが app/template に写したテンプレート。中に古いコードが書いてある
+twig=app/template/default/Block/kit_memo.twig
+mkdir -p "$(dirname "$twig")"
+printf "{%% set m = repository('Plugin\\\\\\\\KitOld\\\\\\\\Entity\\\\\\\\KitMemo') %%}{%% include 'KitOld/a.twig' %%}{# NotKitOld/ #}\\n" > "$twig"
+twig_was="$(cat "$twig")"
 paid_data() { sql "SELECT (SELECT memo FROM plg_kit_memo WHERE id = 7), (SELECT kit_paid_rank FROM dtb_customer WHERE id = 900002)" | tr -d '\r' | tr '|' '\t'; }
 want="$(printf 'HIKITSUGU\tGOLD')"
 [ "$(paid_data)" = "$want" ] || fail "買い換え前のデータを置けていない"
@@ -226,6 +231,7 @@ rm -f replace.log
 [ -d app/Plugin/KitOld ] && [ ! -e app/Plugin/KitNew ] && [ -d var/plugin-new/KitNew ] || fail "フォルダが元に戻っていない"
 [ "$(sql "SELECT code FROM dtb_plugin WHERE code LIKE 'Kit%'" | tr -d '\r')" = KitOld ] || fail "DB のコードが元に戻っていない"
 [ "$(paid_data)" = "$want" ] || fail "戻したあとにデータが無い"
+[ "$(cat "$twig")" = "$twig_was" ] || fail "app/template が元に戻っていない"
 pages
 sql "UPDATE dtb_csv SET entity_name = REPLACE(entity_name, 'Nai', 'KitMemo') WHERE id = 900001" >/dev/null
 endstep
@@ -238,6 +244,8 @@ bin/plugin.sh sync
 [ "$(sql "SELECT code FROM dtb_plugin WHERE code LIKE 'Kit%'" | tr -d '\r')" = KitNew ] || fail "DB のコードが新しくなっていない"
 [ "$(sql "SELECT version FROM dtb_plugin WHERE code = 'KitNew'" | tr -d '\r')" = 2.0.0 ] || fail "新しいプラグインの更新処理が流れていない"
 sql "SELECT entity_name FROM dtb_csv WHERE id = 900001" | grep -q KitNew || fail "CSV の設定が古いコードのまま"
+cat "$twig"
+grep -qF 'Plugin\\KitNew\\Entity' "$twig" && grep -qF "'KitNew/a.twig'" "$twig" && grep -qF 'NotKitOld/' "$twig" || fail "app/template に古いコードが残っている（か、関係ない所まで書き換えた）"
 [ -d app/Plugin/KitNew ] && [ ! -e app/Plugin/KitOld ] || fail "フォルダが入れ替わっていない"
 endstep
 

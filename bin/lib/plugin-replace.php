@@ -10,6 +10,12 @@
  *   php plugin-replace.php apply <古いコード>:<新しいコード>...
  *     EC-CUBE の置き場（/var/www/html）で。DB に残る古いコードを新しいコードに書き換える。
  *     書き換えた先のクラスやテンプレートが新しいプラグインに無ければ、何も書かずに止まる。
+ *   php plugin-replace.php templates <古い>:<新しい>...   /t（app/template）に残る古いコードを書き換える。元の中身は /save に控える
+ *     店が手を入れていない写し（/old/<古い> にあるものと同じ）は、新しいプラグイン（/new/<新しい>）の同じファイルに替える。
+ *     手を入れてあるものは、中身を残して名前だけを書き換える
+ *   php plugin-replace.php templates-undo                 /save の控えで /t を元に戻す
+ *     プラグインには、ブロックやページのテンプレートを app/template へ写すものがある（公式のおすすめ商品など）。写しの中には
+ *     repository('Plugin\\Recommend4\\Entity\\…') のように古いコードが書かれていて、残すとそのページが 500 になる。
  */
 error_reporting(E_ALL & ~E_DEPRECATED);
 $fail = static function (string $m, int $rc = 1): void { file_put_contents('php://stderr', $m . "\n"); exit($rc); };
@@ -139,6 +145,81 @@ if ($cmd === 'check') {
     }
     if ($bad) { echo implode("\n", $bad), "\n"; exit(3); }
     echo count($old), "\n";
+    exit(0);
+}
+
+if ($cmd === 'templates' && $argc > 2) {
+    $put = static function (string $to, string $body, string $like) use ($fail): void {
+        // 持ち主は写す元に合わせる（管理画面が書き直せるように）
+        if (!is_dir(dirname($to))) { mkdir(dirname($to), 0775, true); @chown(dirname($to), fileowner($like)); @chgrp(dirname($to), filegroup($like)); }
+        $new = !is_file($to);
+        if (file_put_contents($to, $body) === false) $fail("書けません: $to");
+        if ($new) { @chown($to, fileowner($like)); @chgrp($to, filegroup($like)); }
+    };
+    $twigs = static function (string $dir): array {
+        $out = [];
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)) as $f) {
+            if ($f->isFile() && !$f->isLink() && $f->getExtension() === 'twig') $out[] = $f->getPathname();
+        }
+        sort($out);
+        return $out;
+    };
+    $pairs = array_map(static fn ($p) => explode(':', $p), array_slice($argv, 2));
+    // 古いプラグインに入っていたテンプレート: 中身の指紋 → 新しいプラグインの同じ場所のファイル
+    $stock = [];
+    foreach ($pairs as [$old, $new]) {
+        if (!is_dir("/old/$old")) $fail("/old/$old がありません");
+        foreach ($twigs("/old/$old") as $f) {
+            $n = "/new/$new" . substr($f, strlen("/old/$old"));
+            if (is_file($n)) $stock[$old][sha1_file($f)] = $n;
+        }
+    }
+    // ページ管理で直したプラグインのページなど（app/template/<テーマ>/<コード>/…）は、新しいコードのフォルダへ写す
+    foreach ($pairs as [$old, $new]) {
+        foreach (glob("/t/*/$old", GLOB_ONLYDIR) ?: [] as $d) {
+            foreach ($twigs($d) as $f) {
+                $to = dirname($d) . "/$new" . substr($f, strlen($d));
+                if (is_file($to)) continue;
+                file_put_contents('/save/created.txt', substr($to, 3) . "\n", FILE_APPEND);
+                $n = $stock[$old][sha1_file($f)] ?? null;
+                $put($to, (string) file_get_contents($n ?? $f), $f);
+                echo 'app/template/' . substr($to, 3), $n ? '' : '（店が直したもの。中身は古いまま運びました。画面を確かめてください）', "\n";
+            }
+        }
+    }
+    foreach ($twigs('/t') as $f) {
+        $was = $s = (string) file_get_contents($f);
+        foreach ($pairs as [$old, $new]) {
+            if (str_contains($f, "/$old/")) continue 2;   // 古いほうの写しはそのまま残す
+            $s = preg_replace('/(?<![A-Za-z0-9_])(Plugin\\\\+)' . $old . '(?=\\\\)/', '${1}' . $new, $s);
+            $s = preg_replace('#(?<![A-Za-z0-9_])' . $old . '(?=/)#', $new, $s);
+            $s = preg_replace('#(?<![A-Za-z0-9_])' . strtolower($old) . '(?=/)#', strtolower($new), $s);
+        }
+        if ($s === $was) continue;
+        // すぐ上で写したものは、控えではなく created.txt で消す
+        $rel = substr($f, 3); $own = true;
+        foreach ($pairs as [$old, $new]) {
+            if (!str_contains($f, "/$new/") && isset($stock[$old][sha1($was)])) { $s = (string) file_get_contents($stock[$old][sha1($was)]); $own = false; }
+        }
+        if (in_array($rel, @file('/save/created.txt', FILE_IGNORE_NEW_LINES) ?: [], true)) { $put($f, $s, $f); continue; }
+        if (!is_dir('/save/t/' . dirname($rel))) mkdir('/save/t/' . dirname($rel), 0755, true);
+        if (file_put_contents("/save/t/$rel", $was) === false) $fail("控えられません: $rel");
+        $put($f, $s, $f);
+        echo "app/template/$rel", $own ? '（店が直したもの。名前だけ書き換えました。画面を確かめてください）' : '', "\n";
+    }
+    exit(0);
+}
+if ($cmd === 'templates-undo') {
+    if (is_dir('/save/t')) {
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator('/save/t', FilesystemIterator::SKIP_DOTS)) as $f) {
+            if ($f->isFile() && file_put_contents('/t/' . substr($f->getPathname(), 8), (string) file_get_contents($f->getPathname())) === false) $fail('戻せません: ' . $f->getPathname());
+        }
+    }
+    // 消すのは自分が作ったファイルだけ（空になったフォルダも片付ける）
+    foreach (@file('/save/created.txt', FILE_IGNORE_NEW_LINES) ?: [] as $rel) {
+        if (is_file("/t/$rel")) unlink("/t/$rel");
+        for ($d = dirname("/t/$rel"); substr_count($d, '/') > 2 && @rmdir($d); $d = dirname($d));
+    }
     exit(0);
 }
 
