@@ -406,6 +406,11 @@ DoctrineMigrations / config / Plugin）と `html/user_data`（独自 CSS/JS）�
   `app/config/eccube/packages/schema_rename_guard.php`（クラスは `lib/`）が `SchemaService` を
   差し替え、名前の変更の推測だけを切る。`app/Customize` に置かないのは、利用者のもので
   self-update が届けられないため。**4.2 / 4.3 では本体へそのまま渡す**（Doctrine が古く切る設定が無い）。
+- **買い換えてコードが変わったプラグイン（`Coupon4` → `Coupon42`）は、表が同じでもデータを引き継がない。**
+  `bin/upgrade.sh --replace=<古い>:<新しい>`（`import.sh cutover` にもある。`bin/lib/plugin-replace.php`）が、表と列が同じなら
+  DB と `app/template` に残る古いコードを書き換える。**先にアンインストール・無効化させない**（データや列が消える）。
+  見落としやすいのは `app/template` の写しで、公式のおすすめ商品はブロックの twig に
+  `repository('Plugin\\Recommend4\\Entity\\…')` と書いて置くため、DB だけ直すとトップが 500 になる（2026-12-29 の試験）。
 - **スキーマ更新が、無効なプラグインの列をデータごと消していた（4.4。止めてある）。**
   本体の schema-update（`bin/plugin.sh enable / install / add / update`、`deploy.sh` の `sync`、
   オーナーズストアの更新が通る）は、**有効なプラグインだけ**のメタデータと DB を比べる。「追加だけ」の

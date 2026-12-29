@@ -167,8 +167,15 @@ if ($own_migrations) $works[] = '店が足した migration ' . count($own_migrat
 $cj_old = json_decode(@file_get_contents(OLD . '/composer.json') ?: '{}', true) ?: [];
 $cj_from = json_decode(@file_get_contents(FROM . '/composer.json') ?: '{}', true) ?: [];
 $libs = [];
+// ストアから入れたプラグインも composer.json の require に載る（ec-cube/<コード>）。ライブラリではなく、プラグインの節で扱う
+$plugin_pkgs = [];
+foreach (glob(OLD . '/app/Plugin/*/composer.json') ?: [] as $f) {
+    $n = (json_decode((string) @file_get_contents($f), true) ?: [])['name'] ?? '';
+    if ($n !== '') $plugin_pkgs[strtolower($n)] = true;
+}
+foreach ($plugin_rows as $r) if (($r['code'] ?? '') !== '') $plugin_pkgs['ec-cube/' . strtolower($r['code'])] = true;
 foreach (($cj_old['require'] ?? []) as $k => $v) {
-    if (!array_key_exists($k, $cj_from['require'] ?? [])) $libs[$k] = $v;
+    if (!array_key_exists($k, $cj_from['require'] ?? []) && !isset($plugin_pkgs[strtolower($k)])) $libs[$k] = $v;
 }
 // 上げた先の本体がもう入れている版と、店の制約が合わないもの（symfony/* の ^5.4 など）は、そのままでは composer が解けない
 require_once TO . '/vendor/autoload.php';
