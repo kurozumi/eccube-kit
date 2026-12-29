@@ -483,7 +483,7 @@ if [ "$do_pull" = 1 ]; then
         log "git 管理ではないので pull は飛ばします（置いてあるコードを反映）"
     fi
 fi
-after="$(git rev-parse --short HEAD 2>/dev/null || echo "${sent_sha:0:7}")"
+after="${sent_sha:0:7}"; [ -n "$after" ] || after="$(git rev-parse --short HEAD 2>/dev/null || true)"
 if [ -n "$before" ] && [ "$before" = "$after" ]; then
     log "コード: ${after}（変更なし。設定とキャッシュの反映だけ行います）"
 else
@@ -640,7 +640,8 @@ fi
 # ── 9. メンテナンス OFF ──
 trap - ERR
 maint_off
-deploy_record "$(git rev-parse HEAD 2>/dev/null || echo "${sent_sha:-?}")" "$([ -d .git ] && echo pull || echo push)" "$by" "done${sent_note:-}"
+# 送った版があればそれを残す（--push でサーバーに .git があるときは、サーバーの HEAD は出したものではない）
+deploy_record "${sent_sha:-$(git rev-parse HEAD 2>/dev/null || echo '?')}" "$([ -d .git ] && echo pull || echo push)" "$by" "done${sent_note:-}"
 log "完了。${after:-?} を公開しています。（記録: var/deploy.log）"
 log "管理画面とフロントを目で確認してください。"
 
