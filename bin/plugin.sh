@@ -67,6 +67,25 @@ echo $row === false ? 'missing' : (in_array($row['enabled'], [true, 1, '1', 't']
 PHP
 }
 
+# db_rows <SQL> … 店の DB（DATABASE_URL）を読み、1 行 1 件・タブ区切りで出す。読めなければ失敗。
+# db コンテナの mysql を直接打たない。PostgreSQL と、DB を別のサーバーに置いた構成で必ず失敗する
+db_rows() {
+    docker compose exec -T -e KIT_SQL="$1" ec-cube php <<'PHP'
+<?php
+$u = parse_url((string) getenv('DATABASE_URL'));
+if (!$u) { exit(2); }
+$pg = in_array($u['scheme'] ?? '', ['postgresql', 'postgres', 'pgsql'], true);
+try {
+    $pdo = new PDO(
+        sprintf('%s:host=%s;port=%d;dbname=%s', $pg ? 'pgsql' : 'mysql', $u['host'], $u['port'] ?? ($pg ? 5432 : 3306), ltrim($u['path'] ?? '', '/')),
+        urldecode($u['user'] ?? ''), urldecode($u['pass'] ?? ''), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $rows = $pdo->query(getenv('KIT_SQL'))->fetchAll(PDO::FETCH_NUM);
+} catch (Throwable $e) { exit(2); }
+// PostgreSQL の boolean は true / false で届く。MariaDB と同じ 1 / 0 にそろえる
+foreach ($rows as $r) { echo implode("\t", array_map(fn ($v) => is_bool($v) ? (int) $v : $v, $r)), "\n"; }
+PHP
+}
+
 # まだ入っていなければインストールする。
 # **本体の --if-not-exists は使わない。** 4.3 からのもので、4.2 では「option does not exist」で落ちる
 install_plugin() {
@@ -734,10 +753,8 @@ PHP
     # 中断した操作で勝手に無効へ落ちることがある。無効になっただけでは
     # 「エラー」に見えないが、他のプラグインがそのエンティティ拡張を前提に
     # していると、Doctrine のメタデータと実体がずれて画面が落ちる。
-    disabled="$(docker compose exec -T db sh -c \
-        'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -B -u root "$MYSQL_DATABASE" \
-         -e "SELECT code FROM dtb_plugin WHERE initialized = 1 AND enabled = 0 ORDER BY code;"' \
-        2>/dev/null | tr -d '\r' || true)"
+    # = 1 ではなく = TRUE（PostgreSQL の boolean は = 1 が型エラーになる。TRUE は両方で通る）
+    disabled="$(db_rows 'SELECT code FROM dtb_plugin WHERE initialized = TRUE AND enabled = FALSE ORDER BY code' 2>/dev/null || true)"
     if [ -n "$disabled" ]; then
         echo "[doctor] インストール済みだが無効なプラグイン:"
         echo "$disabled" | sed 's/^/           /'
@@ -963,7 +980,7 @@ PHP
             *) echo "[doctor] messenger の設定が入っているのに worker が動いていません。**メールが DB に溜まって届きません**"; ng=1 ;;
         esac
         # 溜まっている数。多ければ worker が消化できていない
-        q="$(docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -B -u root "$MYSQL_DATABASE" -e "SELECT COUNT(*) FROM messenger_messages WHERE delivered_at IS NULL;"' 2>/dev/null | tr -d '\r' || true)"
+        q="$(db_rows 'SELECT COUNT(*) FROM messenger_messages WHERE delivered_at IS NULL' 2>/dev/null || true)"
         [ -n "$q" ] && [ "$q" -gt 0 ] 2>/dev/null && { echo "[doctor] 未送信のメールが ${q} 件キューにあります"; warn=1; }
         ;;
     esac
@@ -1102,9 +1119,14 @@ $(cd "app/Plugin/${code}/Resource/template" 2>/dev/null && find . -name '*.twig'
         c="$(read_code "$d")"; printf "  %-24s code=%s\n" "$(basename "$d")" "${c:-?}"
     done
     echo "=== 導入状況（dtb_plugin: enabled / version）==="
-    docker compose exec -T db sh -c \
-      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -t -u root "$MYSQL_DATABASE" -e "SELECT code, enabled, version FROM dtb_plugin ORDER BY code;"' 2>/dev/null \
-      || echo "（DB 未起動）"
+    if rows="$(db_rows 'SELECT code, enabled, version FROM dtb_plugin ORDER BY code' 2>/dev/null)"; then
+        printf '%s\n' "$rows" | awk -F'\t' '
+            BEGIN { line = "+--------------------------+---------+----------+"; print line; printf "| %-24s | %-7s | %-8s |\n", "code", "enabled", "version"; print line }
+            NF == 3 { printf "| %-24s | %7s | %-8s |\n", $1, $2, $3 }
+            END { print line }'
+    else
+        echo "（DB を読めません。docker compose ps で、ec-cube と DB が動いているか見てください）"
+    fi
     ;;
 
   *)
