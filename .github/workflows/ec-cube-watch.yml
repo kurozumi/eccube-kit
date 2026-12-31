@@ -118,6 +118,6 @@ jobs:
           - 変わっていなければ、この Issue を閉じる
           - 変わっていたら、ページ全体のスクリーンショット（または本文）を手元の Claude Code に渡し、`docs/security.md` に反映してもらう
 
-          いまの `docs/security.md` は 2026-11 時点のガイドラインに合わせています。
+          いまの `docs/security.md` は 2026-12 時点のガイドラインに合わせています。
           EOF
           gh issue create --title "月例: EC-CUBE セキュリティ対策ガイドラインを確認する（$(TZ=Asia/Tokyo date +%Y-%m)）" --label ec-cube-guideline --body-file body.md
