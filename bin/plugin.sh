@@ -57,7 +57,7 @@ $pg = in_array($u['scheme'] ?? '', ['postgresql', 'postgres', 'pgsql'], true);
 try {
     $pdo = new PDO(
         sprintf('%s:host=%s;port=%d;dbname=%s', $pg ? 'pgsql' : 'mysql', $u['host'], $u['port'] ?? ($pg ? 5432 : 3306), ltrim($u['path'] ?? '', '/')),
-        urldecode($u['user'] ?? ''), urldecode($u['pass'] ?? ''), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        rawurldecode($u['user'] ?? ''), rawurldecode($u['pass'] ?? ''), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $st = $pdo->prepare('SELECT enabled FROM dtb_plugin WHERE code = ?');
     $st->execute([getenv('PLUGIN_CODE')]);
     // fetchColumn() は「行が無い」と「値が false」（PostgreSQL の boolean）を区別できないので、行で取る
@@ -78,7 +78,7 @@ $pg = in_array($u['scheme'] ?? '', ['postgresql', 'postgres', 'pgsql'], true);
 try {
     $pdo = new PDO(
         sprintf('%s:host=%s;port=%d;dbname=%s', $pg ? 'pgsql' : 'mysql', $u['host'], $u['port'] ?? ($pg ? 5432 : 3306), ltrim($u['path'] ?? '', '/')),
-        urldecode($u['user'] ?? ''), urldecode($u['pass'] ?? ''), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        rawurldecode($u['user'] ?? ''), rawurldecode($u['pass'] ?? ''), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $rows = $pdo->query(getenv('KIT_SQL'))->fetchAll(PDO::FETCH_NUM);
 } catch (Throwable $e) { exit(2); }
 // PostgreSQL の boolean は true / false で届く。MariaDB と同じ 1 / 0 にそろえる
@@ -547,8 +547,8 @@ if (!$u) { fwrite(STDERR, "DATABASE_URL が読めません\n"); exit(1); }
 $pg = in_array($u['scheme'] ?? '', ['postgresql', 'postgres', 'pgsql'], true);
 $pdo = new PDO(
     sprintf('%s:host=%s;port=%d;dbname=%s', $pg ? 'pgsql' : 'mysql', $u['host'], $u['port'] ?? ($pg ? 5432 : 3306), ltrim($u['path'] ?? '', '/')),
-    urldecode($u['user'] ?? ''),
-    urldecode($u['pass'] ?? ''),
+    rawurldecode($u['user'] ?? ''),
+    rawurldecode($u['pass'] ?? ''),
     [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
 );
 // PostgreSQL では enabled が boolean なので `= 1` は型エラーになる。TRUE は両方で通る
@@ -780,8 +780,8 @@ if ($dsn && ($u = parse_url($dsn))) {
         $pg = in_array($u['scheme'] ?? '', ['postgresql', 'postgres', 'pgsql'], true);
         $pdo = new PDO(
             sprintf('%s:host=%s;port=%d;dbname=%s', $pg ? 'pgsql' : 'mysql', $u['host'], $u['port'] ?? ($pg ? 5432 : 3306), ltrim($u['path'] ?? '', '/')),
-            urldecode($u['user'] ?? ''),
-            urldecode($u['pass'] ?? '')
+            rawurldecode($u['user'] ?? ''),
+            rawurldecode($u['pass'] ?? '')
         );
         // PostgreSQL では enabled が boolean なので `= 1` は型エラーになる。TRUE は両方で通る
         $enabled = $pdo->query('SELECT code FROM dtb_plugin WHERE enabled = TRUE')

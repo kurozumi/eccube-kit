@@ -175,7 +175,7 @@ cmd_fetch() {
         \$u = parse_url(getenv(\"URL\"));
         \$q = []; parse_str(\$u[\"query\"] ?? \"\", \$q);
         \$db = ltrim(\$u[\"path\"] ?? \"\", \"/\");
-        \$user = urldecode(\$u[\"user\"] ?? \"\"); \$pass = urldecode(\$u[\"pass\"] ?? \"\");
+        \$user = rawurldecode(\$u[\"user\"] ?? \"\"); \$pass = rawurldecode(\$u[\"pass\"] ?? \"\");
         \$host = \$u[\"host\"] ?? \"localhost\"; \$port = \$u[\"port\"] ?? \"\";
         if (str_starts_with(\$u[\"scheme\"], \"mysql\")) {
             putenv(\"MYSQL_PWD=\$pass\");
