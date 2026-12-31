@@ -244,6 +244,8 @@ DoctrineMigrations / config / Plugin）と `html/user_data`（独自 CSS/JS）�
   deploy の sha の全部と比べる。失敗した deploy もファイルは入れ替えている。`bootstrap-server.sh` も送った版を `done bootstrap` で残す。`deploy_admin_conflicts`。`pull-admin-files.sh` は向こうが出した版のままのファイルを取り込まない（手元で直してまだ出していないものを古い版で上書きし、案内どおり commit すると取り消しになっていた）。サーバーに git が無いので pull モードの知らせは出ない）。お店のファイルは `var/deploy-incoming/<日時>/` へ
   送って、向こうがメンテナンス表示と退避のあとで入れ替える（`bin/` と `docker/php/` だけ先。古い deploy.sh は置き場を知らず、`--rebuild` の build は入れ替えの前）。v1.0.25 までは
   直接送っていたので、管理画面の直しが黙って消え、退避も「送ったあと」だった。
+  **rsync は消えたファイルを消さない**ので、出した版にあって手元に無いものを一覧（`<日時>.removed`）で渡し、向こうが中身を確かめて
+  `var/deploy-prev/` へ移す（`deploy_removed_list` / `deploy_remove_listed`）。`rsync --delete` は使わない（買ったプラグイン・画像・`.env` は git に無い）。
   出る前に要約を見せて**プロジェクト名を打たせる**（`y` では通さない）。非対話は
   `CONFIRM_DEPLOY=<名前>`、緊急の main 以外は `DEPLOY_UNREVIEWED=<名前>`（`var/deploy.log` に残る）。
   向こうが**止まっていて判定できないときは本番として扱う**（guard.sh と同じ）。開発/検証サーバーには

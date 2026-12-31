@@ -198,6 +198,74 @@ deploy_admin_conflicts() {
     return "$rc"
 }
 
+# 手元から送る（push モード）とき、**前に出した版にはあって、いまは無くなったファイル**を挙げる。
+#   deploy_removed_list [<出したことのある sha> ...]   標準出力: 「<中身の指紋（git の blob）><TAB><名前>」を NUL 区切りで
+# rsync は追跡しているファイルを送るだけなので、挙げて向こうで外さないと、消したつもりのファイルが動き続ける
+# （プラグインの新しい版で無くなったクラス・購読・テンプレートなど）。git pull の形では git が消す。
+# **追跡から外しただけで手元にまだあるもの（git rm --cached）は挙げない。** 店ごとのファイルを .gitignore へ移した場合で、
+# 消すと店が壊れうる。.env・var/・backups/ は、前の版に入っていても決して挙げない
+deploy_removed_list() {
+    local base meta f blob
+    for base in "$@"; do
+        if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "[deploy] 注意: 出した版 ${base:0:7} が手元に無いので、その版から無くなったファイルは分かりません（git fetch してから出すと分かることがあります）" >&2
+            continue
+        fi
+        while IFS= read -r -d '' meta && IFS= read -r -d '' f; do
+            case "$meta" in :160000*) continue ;; esac   # submodule
+            case "$f" in .env | .env.app | var/* | backups/* | .git/*) continue ;; esac
+            if [ -e "$f" ] || [ -L "$f" ]; then continue; fi
+            blob="$(printf '%s' "$meta" | cut -d' ' -f3)"
+            printf '%s\t%s\0' "$blob" "$f"
+        done < <(git -c core.quotePath=false diff --cached --raw -z --no-renames --no-abbrev --diff-filter=D "$base" --)
+    done
+}
+
+# 挙げたものを外す（向こうで、メンテナンス表示と退避のあと）。消さずに <控え>/ へ移す。
+#   deploy_remove_listed <一覧のファイル> <控えのフォルダ>
+# **中身が、出したどれかの版と同じものだけ。** サーバーで直されていたら残して名前を出す（人が決める）
+deploy_remove_listed() {
+    local list="$1" prev="$2" rec f d up now kept="" moved=0
+    while IFS= read -r -d '' rec; do
+        f="${rec#*$'\t'}"
+        case "/$f/" in */../* | */./* | *//*) echo "[deploy] 注意: 一覧の名前が変なので触りません: ${f}" >&2; continue ;; esac
+        case "$f" in .env | .env.app | var/* | backups/* | .git/*) continue ;; esac
+        # 改行を含む名前は、下の 1 行ずつの突き合わせで取り違えるので触らない
+        case "$f" in *$'\n'*) echo "[deploy] 注意: 名前に改行があるので触りません: ${f}" >&2; continue ;; esac
+        # 途中のフォルダがリンクなら触らない（たどった先が backups/ や var/ のことがある）
+        up="$(dirname "$f")"
+        while [ "$up" != . ] && [ ! -L "$up" ]; do up="$(dirname "$up")"; done
+        if [ "$up" != . ]; then echo "[deploy] 注意: ${up} がリンクなので触りません: ${f}" >&2; continue; fi
+        if [ -L "$f" ]; then now="$(readlink "$f" | tr -d '\n' | git_blob_sha)"
+        elif [ -f "$f" ]; then now="$(git_blob_sha < "$f")" || now=""
+        else continue; fi
+        # 同じ名前が、出した版の数だけ並ぶ。どれとも違うものだけを残す。
+        # grep に -q を付けない（見つけた所で終わり、一覧が長いと tr が SIGPIPE で落ちて「無い」と取り違える。pipefail）
+        if ! tr '\0' '\n' < "$list" | grep -xF -- "${now}"$'\t'"${f}" >/dev/null; then
+            case "$kept" in *"|${f}|"*) ;; *) kept="${kept}|${f}|"; echo "[deploy] 注意: 新しい版で無くなったファイルですが、サーバーで直されているので残します: ${f}" >&2 ;; esac
+            continue
+        fi
+        d="$(dirname "$f")"
+        if mkdir -p "${prev}/${d}" && mv -f "$f" "${prev}/${f}"; then
+            moved=$((moved + 1)); echo "[deploy]   外しました: ${f}"
+        else
+            echo "[deploy] 注意: 外せませんでした（持ち主と権限を確かめてください）: ${f}" >&2; continue
+        fi
+        # 空になったフォルダも片付ける。上の 2 段（app/Plugin など）はコンテナに mount しているので残す
+        while case "$d" in */*/*) true ;; *) false ;; esac && rmdir "$d" 2>/dev/null; do d="$(dirname "$d")"; done
+    done < "$list"
+    [ "$moved" = 0 ] || echo "[deploy] 新しい版で無くなったファイルを ${moved} 件外しました（${prev}/ にあります）"
+}
+# 標準入力の中身の、git の blob としての指紋（サーバーに git が無くても出せるように）
+git_blob_sha() {
+    local t r
+    t="$(mktemp)" || return 1
+    cat > "$t" || { rm -f "$t"; return 1; }
+    r="$({ printf 'blob %s\0' "$(wc -c < "$t" | tr -d ' ')"; cat "$t"; } | { if command -v sha1sum >/dev/null 2>&1; then sha1sum; else shasum -a 1; fi; } | cut -c1-40)"
+    rm -f "$t"
+    printf '%s' "$r"
+}
+
 # 比べ先になる「出した版」: 最後に成功した版と、そのあとに始めた（失敗・途中の）deploy の版。
 # 標準入力に var/deploy.log。1 行目が最後に成功した版（無ければ空行）、2 行目からがそのあとの版
 deploy_sent_shas() {

@@ -392,6 +392,40 @@ if has_column kit_e2e_memo; then fail "DEPLOY_ALLOW_DROP を付けても列が�
 pages
 endstep
 
+step "deploy --remote（手元から送る。無くなったファイルが外れる）"
+# ssh は、同じ機械の中でそのまま打つ偽物に差し替える（rsync もこれを通る）
+away="$(mktemp -d)"; server="$PWD"
+mkdir -p "$away/bin" "$away/temoto"
+cat > "$away/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+while [ "${1#-}" != "$1" ]; do case "$1" in -l | -p | -o | -i) shift 2 ;; *) shift ;; esac; done
+shift; exec bash -c "$*"
+SH
+chmod +x "$away/bin/ssh"
+git ls-files -z | rsync -a --from0 --files-from=- ./ "$away/temoto/"
+g() { git -C "$away/temoto" -c user.name=e2e -c user.email=e2e@example.com "$@"; }
+send() { (cd "$away/temoto" && PATH="$away/bin:$PATH" CONFIRM_DEPLOY="$proj" bin/deploy.sh --remote="sv:${server}" --push); }
+d="$away/temoto/app/Customize/KitE2eSend"; mkdir -p "$d/naka"
+echo kesu > "$d/naka/消す ファイル.txt"; echo naosu > "$d/naosu.txt"; echo oku > "$d/oku.txt"; echo hazusu > "$d/hazusu.txt"
+git init -q --bare "$away/shop.git"
+g init -q; g checkout -q -b main; g add -A; g commit -qm v1; g remote add origin "$away/shop.git"; g push -q origin main
+send
+sd=app/Customize/KitE2eSend
+[ -f "$sd/naka/消す ファイル.txt" ] && [ -f "$sd/naosu.txt" ] || fail "送ったファイルが届いていない"
+echo mise-de-naoshita > "$sd/naosu.txt"; echo mise-dake > "$sd/mise.txt"
+g rm -q -r "app/Customize/KitE2eSend/naka" "app/Customize/KitE2eSend/naosu.txt"; g rm -q --cached app/Customize/KitE2eSend/hazusu.txt
+g commit -qm v2; g push -q origin main
+rc=0; send > send.log 2>&1 || rc=$?
+cat send.log; [ "$rc" = 0 ] || fail "送る形の反映が通らなかった"
+[ ! -e "$sd/naka" ] || fail "無くなったファイル（か空のフォルダ）が残っている"
+[ -n "$(find var/deploy-prev -name '消す ファイル.txt')" ] || fail "外したファイルの控えが無い"
+[ "$(cat "$sd/naosu.txt")" = mise-de-naoshita ] && grep -q 'サーバーで直されているので残します.*naosu.txt' send.log || fail "サーバーで直したファイルを残していない（か、知らせていない）"
+[ -f "$sd/mise.txt" ] && [ -f "$sd/oku.txt" ] && [ -f "$sd/hazusu.txt" ] && [ -f .env ] || fail "残すはずのファイルが消えた"
+[ -z "$(ls var/deploy-incoming)" ] || fail "置き場が片付いていない"
+rm -rf send.log "$away" "$sd"
+pages
+endstep
+
 step "本番の reset.sh は止まる"
 if bin/reset.sh </dev/null; then fail "本番構成で reset.sh が通った"; fi
 [ "$(sql "SELECT COUNT(*) FROM dtb_order WHERE id = 900001" | tr -d '\r')" = 1 ] || fail "注文が消えた"
