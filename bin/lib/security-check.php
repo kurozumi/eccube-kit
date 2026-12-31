@@ -36,8 +36,8 @@ $pg = in_array($scheme, ['postgres', 'postgresql', 'pgsql', 'pdo-pgsql'], true);
 $db = ltrim($p['path'] ?? '', '/');
 $host = $p['host'] ?? 'db';
 $port = $p['port'] ?? ($pg ? 5432 : 3306);
-$user = urldecode($p['user'] ?? '');
-$pass = urldecode($p['pass'] ?? '');
+$user = rawurldecode($p['user'] ?? '');
+$pass = rawurldecode($p['pass'] ?? '');
 try {
     $dsn = $pg ? "pgsql:host=$host;port=$port;dbname=$db" : "mysql:host=$host;port=$port;dbname=$db;charset=utf8mb4";
     $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);

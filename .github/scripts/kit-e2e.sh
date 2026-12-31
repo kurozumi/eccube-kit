@@ -267,7 +267,13 @@ step "ページ（upgrade のあと）"
 pages
 endstep
 
-step "plugin.sh doctor"
+step "plugin.sh list / doctor"
+out="$(bin/plugin.sh list)"; echo "$out"
+grep -qE '^\| KitNew +\| +1 \|' <<< "$out" || fail "list に導入状況が出ない"
+sql "UPDATE dtb_plugin SET enabled = FALSE WHERE code = 'KitNew'" >/dev/null
+out="$(bin/plugin.sh doctor 2>&1 || true)"
+sql "UPDATE dtb_plugin SET enabled = TRUE WHERE code = 'KitNew'" >/dev/null
+grep -A3 'インストール済みだが無効' <<< "$out" | grep KitNew || { echo "$out"; fail "doctor が無効なプラグインを挙げない"; }
 bin/plugin.sh doctor
 endstep
 
